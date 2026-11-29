@@ -63,7 +63,12 @@ export class LevelDetails {
   constructor(baseUrl: string) {
     this.fragments = [];
     this.encryptedFragments = [];
-    this.dateRanges = {};
+    // Use a null-prototype object so DateRange IDs such as "toString" or
+    // "constructor" do not resolve to properties inherited from Object.prototype.
+    this.dateRanges = Object.create(null) as Record<
+      string,
+      DateRange | undefined
+    >;
     this.url = baseUrl;
   }
 

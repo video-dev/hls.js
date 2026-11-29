@@ -519,6 +519,72 @@ fileSequence11.ts
       expect(detailsUpdated.playlistParsingError).to.be.null;
     });
 
+    it('merges delta Playlist DateRanges whose IDs match Object.prototype properties', function () {
+      const playlist = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:9
+#EXT-X-MEDIA-SEQUENCE:3
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=36.0,CAN-SKIP-DATERANGES=YES,CAN-BLOCK-RELOAD=YES,HOLDBACK=18,PART-HOLDBACK=3
+#EXTINF:6,
+fileSequence3.ts
+#EXT-X-DATERANGE:ID="toString",START-DATE="2024-02-29T12:00:04.000Z"
+#EXT-X-MAP:URI="map.ts"
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin"
+#EXT-X-PROGRAM-DATE-TIME:2024-02-29T12:00:06.000Z
+#EXTINF:6,
+fileSequence4.ts
+#EXT-X-BITRATE:2000
+#EXT-X-DISCONTINUITY
+#EXT-X-PROGRAM-DATE-TIME:2024-02-29T12:01:00.000Z
+#EXTINF:6,
+fileSequence5.ts
+#EXT-X-DATERANGE:ID="constructor",START-DATE="2024-02-29T12:00:10.000Z"
+#EXTINF:6,
+fileSequence6.ts
+#EXTINF:6,
+fileSequence7.ts
+#EXTINF:6,
+fileSequence8.ts
+#EXTINF:6,
+fileSequence9.ts
+#EXTINF:6,
+fileSequence10.ts
+#EXT-X-DATERANGE:ID="__proto__",START-DATE="2024-02-29T12:01:04.000Z"`;
+      const playlistUpdate = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:9
+#EXT-X-MEDIA-SEQUENCE:4
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=36.0,CAN-SKIP-DATERANGES=YES,CAN-BLOCK-RELOAD=YES,HOLDBACK=18,PART-HOLDBACK=3
+#EXT-X-SKIP:SKIPPED-SEGMENTS=3
+#EXTINF:6,
+fileSequence7.ts
+#EXTINF:6,
+fileSequence8.ts
+#EXTINF:6,
+fileSequence9.ts
+#EXTINF:6,
+fileSequence10.ts
+#EXT-X-DATERANGE:ID="__proto__",START-DATE="2024-02-29T12:01:04.000Z"
+#EXTINF:6,
+fileSequence11.ts
+#EXT-X-DATERANGE:ID="hasOwnProperty",START-DATE="2024-02-29T12:02:04.000Z"`;
+      const details = parseLevelPlaylist(playlist);
+      const detailsUpdated = parseLevelPlaylist(playlistUpdate);
+      mergeDetails(details, detailsUpdated, logger);
+      expect(detailsUpdated.playlistParsingError).to.be.null;
+      expect(Object.keys(detailsUpdated.dateRanges).sort()).to.deep.equal([
+        '__proto__',
+        'constructor',
+        'hasOwnProperty',
+        'toString',
+      ]);
+      const dateRange = (id: string) => detailsUpdated.dateRanges[id]!;
+      expect(dateRange('toString').startTime).to.equal(4);
+      expect(dateRange('constructor').startTime).to.equal(10);
+      expect(dateRange('__proto__').startTime).to.equal(16);
+      expect(dateRange('hasOwnProperty').startTime).to.equal(76);
+    });
+
     it('handles delta Playlist updates with discontinuities', function () {
       const playlist = `#EXTM3U
 #EXT-X-TARGETDURATION:6
