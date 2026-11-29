@@ -2331,6 +2331,34 @@ main4.aac
         ['INF', '9.9846'],
       ]);
     });
+
+    it('parses DATERANGE tags whose ID matches an Object.prototype property', function () {
+      const ids = ['toString', 'constructor', 'hasOwnProperty', '__proto__'];
+      ids.forEach((id) => {
+        const playlist = `#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:6
+#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00.000Z
+#EXT-X-DATERANGE:ID="${id}",START-DATE="2026-01-01T00:00:02.000Z",DURATION=4.0
+#EXTINF:6.0,
+segment0.ts
+#EXTINF:6.0,
+segment1.ts
+#EXT-X-ENDLIST`;
+        const details = M3U8Parser.parseLevelPlaylist(
+          playlist,
+          'http://dummy.url.com/playlist.m3u8',
+          0,
+          PlaylistLevelType.MAIN,
+          0,
+          null,
+        );
+        expect(details.playlistParsingError, id).to.be.null;
+        expect(Object.keys(details.dateRanges), id).to.deep.equal([id]);
+        expect(details.dateRanges[id], id).to.be.an('object');
+        expect(details.dateRanges[id]!.startTime, id).to.equal(2);
+      });
+    });
   });
 
   it('tests : at end of tag name is used to divide custom tags', function () {
