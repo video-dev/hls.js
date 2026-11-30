@@ -940,7 +940,13 @@ function parseKey(
   const keyAttrs = new AttrList(keyTagAttributes, parsed);
   const decryptmethod = keyAttrs.METHOD ?? '';
   const decrypturi = keyAttrs.URI;
-  const decryptiv = keyAttrs.hexadecimalInteger('IV');
+  let decryptiv = keyAttrs.hexadecimalInteger('IV');
+  if (decryptmethod === 'AES-128' && decryptiv && decryptiv.length < 16) {
+    // RFC 8216 4.3.2.4: the IV is a 128-bit integer, so pad short hex sequences.
+    const iv = new Uint8Array(16);
+    iv.set(decryptiv, 16 - decryptiv.length);
+    decryptiv = iv;
+  }
   const decryptkeyformatversions = keyAttrs.KEYFORMATVERSIONS;
   // From RFC: This attribute is OPTIONAL; its absence indicates an implicit value of "identity".
   const decryptkeyformat = keyAttrs.KEYFORMAT ?? 'identity';
