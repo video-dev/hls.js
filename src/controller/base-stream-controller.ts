@@ -130,6 +130,12 @@ export default class BaseStreamController
   protected buffering: boolean = true;
   protected loadingParts: boolean = false;
   private loopSn?: string | number;
+  private fragLoadId: number = 0;
+  private initLoadId: number = 0;
+  private initSegmentLoad: {
+    frag: Fragment;
+    promise: Promise<void>;
+  } | null = null;
 
   constructor(
     hls: Hls,
@@ -182,6 +188,9 @@ export default class BaseStreamController
     if (this.state === State.STOPPED) {
       return;
     }
+    this.fragLoadId++;
+    this.initLoadId++;
+    this.initSegmentLoad = null;
     this.fragmentLoader.abort();
     this.initFragmentLoader.abort();
     this.keyLoader.abort(this.playlistType);
@@ -382,6 +391,9 @@ export default class BaseStreamController
   }
 
   protected onManifestLoading() {
+    this.fragLoadId++;
+    this.initLoadId++;
+    this.initSegmentLoad = null;
     this.initPTS = [];
     this.fragPlaying =
       this.levels =
@@ -528,6 +540,7 @@ export default class BaseStreamController
 
   protected onHandlerDestroyed() {
     this.state = State.STOPPED;
+    this.initSegmentLoad = null;
     if (this.fragmentLoader) {
       this.fragmentLoader.destroy();
     }
@@ -780,15 +793,21 @@ export default class BaseStreamController
               decryptRange,
             )
             .catch((err) => {
-              hls.trigger(Events.ERROR, {
-                type: ErrorTypes.MEDIA_ERROR,
-                details: ErrorDetails.FRAG_DECRYPT_ERROR,
-                fatal: false,
-                error: err,
-                reason: err.message,
-                frag,
-              });
-              this.fragmentLoader.abort();
+              if (
+                this.levels &&
+                this.state !== State.STOPPED &&
+                fragmentsAreEqual(frag, this.fragCurrent?.initSegment)
+              ) {
+                hls.trigger(Events.ERROR, {
+                  type: ErrorTypes.MEDIA_ERROR,
+                  details: ErrorDetails.FRAG_DECRYPT_ERROR,
+                  fatal: false,
+                  error: err,
+                  reason: err.message,
+                  frag,
+                });
+                this.fragmentLoader.abort();
+              }
               throw err;
             })
             .then((decryptedData) => {
@@ -817,9 +836,14 @@ export default class BaseStreamController
     stats.parsing.end = stats.buffering.end = self.performance.now();
   }
 
+  private isFragLoadSuperseded(loadId: number): boolean {
+    return loadId !== this.fragLoadId;
+  }
+
   private loadInitSegmentIfNeeded(
     mediaFrag: Fragment,
   ): Promise<void> | undefined {
+    const initLoadId = ++this.initLoadId;
     const { initSegment } = mediaFrag;
     if (
       !this.bitrateTest &&
@@ -827,15 +851,57 @@ export default class BaseStreamController
       initSegment &&
       !initSegment.data
     ) {
-      const initPromise =
-        initSegment.encrypted && !initSegment.decryptdata?.key
-          ? this.keyLoader
-              .load(initSegment)
-              .then(() => this._loadInitSegment(initSegment))
-          : this._loadInitSegment(initSegment);
+      const inFlightInit = this.initSegmentLoad;
+      const inFlightAborted = !!(initSegment.loader
+        ? initSegment.stats.aborted
+        : initSegment.keyLoader?.stats.aborted);
+      let initPromise: Promise<void>;
+      if (inFlightInit?.frag === initSegment && !inFlightAborted) {
+        initPromise = inFlightInit.promise;
+      } else {
+        const initLoad: { frag: Fragment; promise: Promise<void> } = {
+          frag: initSegment,
+          promise: Promise.resolve(),
+        };
+        this.initSegmentLoad = initLoad;
+        const clearInitSegmentLoad = () => {
+          if (this.initSegmentLoad === initLoad) {
+            this.initSegmentLoad = null;
+          }
+        };
+        const rawInitPromise =
+          initSegment.encrypted && !initSegment.decryptdata?.key
+            ? this.keyLoader.load(initSegment).then(() => {
+                if (this.initSegmentLoad !== initLoad) {
+                  throw new LoadError({
+                    type: ErrorTypes.NETWORK_ERROR,
+                    details: ErrorDetails.INTERNAL_ABORTED,
+                    error: new Error('init load aborted'),
+                    fatal: false,
+                    frag: initSegment,
+                    networkDetails: null,
+                  });
+                }
+                return this._loadInitSegment(initSegment);
+              })
+            : this._loadInitSegment(initSegment);
+        initPromise = initLoad.promise = rawInitPromise.then(
+          () => {
+            clearInitSegmentLoad();
+          },
+          (reason) => {
+            clearInitSegmentLoad();
+            throw reason;
+          },
+        );
+      }
 
       return initPromise.catch((reason: LoadError | Error) => {
-        if (this.state === State.STOPPED || this.state === State.ERROR) {
+        if (
+          this.state === State.STOPPED ||
+          this.state === State.ERROR ||
+          initLoadId !== this.initLoadId
+        ) {
           throw reason;
         }
         if ('data' in reason) {
@@ -845,6 +911,9 @@ export default class BaseStreamController
         this.resetFragmentLoading(mediaFrag);
         throw reason;
       });
+    } else if (!this.bitrateTest && this.initSegmentLoad) {
+      this.initSegmentLoad = null;
+      this.initFragmentLoader.abort();
     }
   }
 
@@ -962,6 +1031,7 @@ export default class BaseStreamController
   private loadKeyFor(
     frag: MediaFragment,
     details: LevelDetails,
+    loadId: number,
     initDataPromise?: Promise<void>,
   ): Promise<KeyLoadedData | void> | null {
     let keyLoadingPromise: Promise<KeyLoadedData | void> | null = null;
@@ -973,7 +1043,10 @@ export default class BaseStreamController
       keyLoadingPromise = this.keyLoader
         .load(frag, initDataPromise)
         .then((keyLoadedData) => {
-          if (!this.fragContextChanged(keyLoadedData.frag)) {
+          if (
+            !this.isFragLoadSuperseded(loadId) &&
+            !this.fragContextChanged(keyLoadedData.frag)
+          ) {
             this.hls.trigger(Events.KEY_LOADED, keyLoadedData);
             if (this.state === State.KEY_LOADING) {
               this.state = State.IDLE;
@@ -1004,12 +1077,22 @@ export default class BaseStreamController
     progressCallback?: FragmentLoadProgressCallback,
   ): Promise<PartsLoadedData | FragLoadedData | null> {
     this.fragCurrent = frag;
+    const loadId = ++this.fragLoadId;
     const details = level.details;
     if (!this.levels || !details) {
       throw new Error(
         `frag load aborted, missing level${details ? '' : ' detail'}s`,
       );
     }
+    const onProgress: FragmentLoadProgressCallback | undefined =
+      progressCallback
+        ? (data) => {
+            if (this.isFragLoadSuperseded(loadId)) {
+              return;
+            }
+            progressCallback(data);
+          }
+        : undefined;
 
     const fragPrevious = this.fragPrevious;
     if (!mediaFragmentsAreEqual(frag, fragPrevious)) {
@@ -1026,7 +1109,7 @@ export default class BaseStreamController
     targetBufferTime = Math.max(frag.start, targetBufferTime || 0);
     if (this.loadingParts) {
       const partList = details.partList;
-      if (partList && progressCallback) {
+      if (partList && onProgress) {
         if (targetBufferTime > details.fragmentEnd && details.fragmentHint) {
           frag = details.fragmentHint;
         }
@@ -1047,7 +1130,7 @@ export default class BaseStreamController
           if (!this.filterReplacedPrimary(part, level.details)) {
             return Promise.resolve(null);
           }
-          const keyLoadingPromise = this.loadKeyFor(frag, details);
+          const keyLoadingPromise = this.loadKeyFor(frag, details, loadId);
           if (this.fragContextChanged(frag)) {
             return Promise.resolve(null);
           }
@@ -1067,28 +1150,26 @@ export default class BaseStreamController
             result = Promise.all([keyLoadingPromise, initDataPromise])
               .then(([keyLoadedData]) => {
                 if (
-                  useKeyLoader &&
-                  (!keyLoadedData ||
-                    this.fragContextChanged(keyLoadedData.frag))
+                  this.isFragLoadSuperseded(loadId) ||
+                  (useKeyLoader &&
+                    (!keyLoadedData ||
+                      this.fragContextChanged(keyLoadedData.frag)))
                 ) {
                   return null;
                 }
-                return this.doFragPartsLoad(
-                  frag,
-                  part,
-                  level,
-                  progressCallback,
-                );
+                return this.doFragPartsLoad(frag, part, level, onProgress);
               })
-              .catch((error) => this.handleFragLoadError(error, frag));
+              .catch((error) =>
+                this.isFragLoadSuperseded(loadId)
+                  ? null
+                  : this.handleFragLoadError(error, frag),
+              );
           } else {
-            result = this.doFragPartsLoad(
-              frag,
-              part,
-              level,
-              progressCallback,
-            ).catch((error: LoadError) =>
-              this.handleFragLoadError(error, frag),
+            result = this.doFragPartsLoad(frag, part, level, onProgress).catch(
+              (error: LoadError) =>
+                this.isFragLoadSuperseded(loadId)
+                  ? null
+                  : this.handleFragLoadError(error, frag),
             );
           }
           this.hls.trigger(Events.FRAG_LOADING, {
@@ -1097,13 +1178,16 @@ export default class BaseStreamController
             targetBufferTime,
           });
           if (this.fragCurrent === null) {
+            initDataPromise?.catch(() => null);
             return Promise.reject(
               new Error(
                 `frag load aborted, context changed in FRAG_LOADING parts`,
               ),
             );
           }
-          return result;
+          return result.then((fragData) =>
+            this.isFragLoadSuperseded(loadId) ? null : fragData,
+          );
         } else if (
           !frag.url ||
           this.loadedEndOfParts(partList, targetBufferTime)
@@ -1131,7 +1215,12 @@ export default class BaseStreamController
     // patching from tenc (KeyLoader.loadKeyEME) has the data it needs
     // before the license request is generated (#7796).
     const initDataPromise = this.loadInitSegmentIfNeeded(frag);
-    const keyLoadingPromise = this.loadKeyFor(frag, details, initDataPromise);
+    const keyLoadingPromise = this.loadKeyFor(
+      frag,
+      details,
+      loadId,
+      initDataPromise,
+    );
     if (this.fragContextChanged(frag)) {
       this.log(
         `Context changed in KEY_LOADING sn: ${frag.sn} ${frag.relurl} > ${this.fragCurrent?.relurl}`,
@@ -1161,17 +1250,25 @@ export default class BaseStreamController
     if (dataOnProgress && keyLoadingPromise) {
       result = keyLoadingPromise
         .then((keyLoadedData) => {
-          if (!keyLoadedData || this.fragContextChanged(keyLoadedData.frag)) {
+          if (
+            !keyLoadedData ||
+            this.isFragLoadSuperseded(loadId) ||
+            this.fragContextChanged(keyLoadedData.frag)
+          ) {
             return null;
           }
           return this.fragmentLoader.load(
             frag,
             this.iframesOnly,
-            progressCallback,
+            onProgress,
             initDataPromise,
           );
         })
-        .catch((error) => this.handleFragLoadError(error, frag));
+        .catch((error) =>
+          this.isFragLoadSuperseded(loadId)
+            ? null
+            : this.handleFragLoadError(error, frag),
+        );
     } else {
       // load unencrypted fragment data with progress event,
       // or handle fragment result after key and fragment are finished loading
@@ -1179,29 +1276,43 @@ export default class BaseStreamController
         this.fragmentLoader.load(
           frag,
           this.iframesOnly,
-          dataOnProgress ? progressCallback : undefined,
+          dataOnProgress ? onProgress : undefined,
           dataOnProgress ? initDataPromise : undefined,
         ),
         keyLoadingPromise,
         initDataPromise,
       ])
         .then(([fragLoadedData]) => {
-          if (!dataOnProgress && progressCallback) {
-            progressCallback(fragLoadedData);
+          if (this.isFragLoadSuperseded(loadId)) {
+            return null;
+          }
+          if (!dataOnProgress && onProgress) {
+            onProgress(fragLoadedData);
           }
           return fragLoadedData;
         })
-        .catch((error) => this.handleFragLoadError(error, frag));
+        .catch((error) =>
+          this.isFragLoadSuperseded(loadId)
+            ? null
+            : this.handleFragLoadError(error, frag),
+        );
     }
     this.hls.trigger(Events.FRAG_LOADING, { frag, targetBufferTime });
     if (this.fragCurrent === null) {
+      initDataPromise?.catch(() => null);
       return Promise.reject(
         new Error(`frag load aborted, context changed in FRAG_LOADING`),
       );
     }
 
     return Promise.all([result, initDataPromise]).then(
-      ([fragData]) => fragData,
+      ([fragData]) => (this.isFragLoadSuperseded(loadId) ? null : fragData),
+      (reason) => {
+        if (this.isFragLoadSuperseded(loadId)) {
+          return null;
+        }
+        throw reason;
+      },
     );
   }
 
