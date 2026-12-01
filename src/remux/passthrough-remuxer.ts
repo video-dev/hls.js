@@ -445,6 +445,22 @@ class PassThroughRemuxer extends Logger implements Remuxer {
     // chunk. Checking it again against the segment start (timeOffset) would remap every chunk to that start.
     const continuesSegment = !!initPTS && chunkMeta.id > 1;
 
+    // Rounded EXTINF durations can put the first frame before the append window
+    // when playback started mid-stream. Use the first fragment's own timestamp.
+    if (
+      !continuesSegment &&
+      accurateTimeOffset &&
+      timeOffset === 0 &&
+      initPTS
+    ) {
+      const initTime = initPTS.baseTime / initPTS.timescale;
+      const presentationTime =
+        (baseOffsetSamples.ptsMin ?? baseOffsetSamples.start) / timescale;
+      if (decodeTime < initTime && presentationTime < initTime) {
+        initPTS = null;
+      }
+    }
+
     if (
       !continuesSegment &&
       (accurateTimeOffset || !initPTS) &&

@@ -411,14 +411,14 @@ describe('passthrough-remuxer', function () {
     );
   });
 
-  describe('progressive chunks of one segment', function () {
+  describe('fragment timestamps', function () {
     // Two seconds of video at 90 kHz, starting at `start` seconds
-    const twoSecondChunk = (start: number) =>
+    const twoSecondChunk = (start: number, cts = 0) =>
       appendUint8Array(
         MP4.moof(0, start * 90000, {
           type: 'video',
           id: 1,
-          samples: [sample(90000, 4, 0), sample(90000, 4, 0)],
+          samples: [sample(90000, 4, cts), sample(90000, 4, cts)],
         }),
         MP4.mdat(new Uint8Array(8)),
       );
@@ -447,6 +447,30 @@ describe('passthrough-remuxer', function () {
         'avc1.42001e',
         null,
       );
+    });
+
+    [0, 100].forEach((mediaStart) => {
+      it(`keeps the first frame after seeking back to a media start of ${mediaStart}s`, function () {
+        // The playlist rounds down the first segment's duration by one tick.
+        const middle = remuxChunk(
+          twoSecondChunk(mediaStart + 6 + 1 / 90000),
+          1,
+          1,
+        );
+        expect(middle.video!.startPTS).to.be.closeTo(6, 1e-9);
+
+        const first = remuxChunk(twoSecondChunk(mediaStart), 0, 1);
+        expect(first.video!.startPTS).to.equal(0);
+        expect(first.initSegment!.initPTS).to.equal(mediaStart * 90000);
+      });
+    });
+
+    it('keeps the offset when the first frame is presented inside the append window', function () {
+      remuxChunk(twoSecondChunk(6 + 1 / 90000), 1, 1);
+
+      const first = remuxChunk(twoSecondChunk(0, 9000), 0, 1);
+      expect(first.video!.startDTS).to.be.closeTo(-1 / 90000, 1e-9);
+      expect(first.video!.startPTS).to.be.closeTo(0.1 - 1 / 90000, 1e-9);
     });
 
     it('keeps the timing of later chunks instead of moving them to the segment start', function () {
