@@ -691,6 +691,13 @@ class TSDemuxer implements Demuxer {
         data = appendUint8Array(aacOverFlow.sample.unit, data);
       } else {
         const frameOverflowBytes = sampleLength - frameMissingBytes;
+        if (frameMissingBytes > data.length) {
+          // the frame also spans past this PES: keep what it carries and wait for the rest
+          aacOverFlow.sample.unit.set(data, frameOverflowBytes);
+          aacOverFlow.missing = frameMissingBytes - data.length;
+          this.aacOverFlow = aacOverFlow;
+          return;
+        }
         aacOverFlow.sample.unit.set(
           data.subarray(0, frameMissingBytes),
           frameOverflowBytes,
