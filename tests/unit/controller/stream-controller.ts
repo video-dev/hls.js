@@ -379,11 +379,18 @@ describe('StreamController', function () {
           );
         });
 
-        it('returns null when there is no cc match with the previous segment', function () {
+        it('finds the first fragment to load when when there is no cc match with the previous segment', function () {
           fragPrevious.cc = 2;
+          fragmentsWithoutPdt.forEach((frag) => {
+            frag.cc += 3;
+            frag.sn += fragmentsWithoutPdt.length + 5;
+          });
           const foundFragment =
             streamController['getInitialLiveFragment'](levelDetails);
-          expect(foundFragment).to.equal(null);
+          expect(foundFragment).to.equal(
+            fragmentsWithoutPdt[2],
+            `Expected sn 12 cc 4, found sn ${foundFragment?.sn} cc ${foundFragment?.cc}`,
+          );
         });
       });
     });
