@@ -340,18 +340,20 @@ class AbrController extends Logger implements AbrComponentAPI {
     const live =
       (levelLoaded?.details || hls.latestLevelDetails)?.live === true;
     const abrBandWidthUpFactor = hls.config.abrBandWidthUpFactor;
+    const codecSet = level.codecSet;
     let fragLevelNextLoadedDelay: number = Number.POSITIVE_INFINITY;
-    let nextLoadLevel: number;
+    let nextLoadLevel = -1;
     // Iterate through lower level and try to find the largest one that avoids rebuffering
-    for (
-      nextLoadLevel = loadingFragForLevel - 1;
-      nextLoadLevel > minAutoLevel;
-      nextLoadLevel--
-    ) {
+    for (let i = loadingFragForLevel - 1; i >= minAutoLevel; i--) {
+      // Do not switch to a level that changes the codec set mid-playback
+      if (codecSet && levels[i].codecSet !== codecSet) {
+        continue;
+      }
+      nextLoadLevel = i;
       // compute time to load next fragment at lower level
       // 8 = bits per byte (bps/Bps)
-      const levelNextBitrate = levels[nextLoadLevel].maxBitrate;
-      const requiresLevelLoad = !levels[nextLoadLevel].details || live;
+      const levelNextBitrate = levels[i].maxBitrate;
+      const requiresLevelLoad = !levels[i].details || live;
       fragLevelNextLoadedDelay = this.getTimeToLoadFrag(
         ttfbSeconds,
         bwe,
@@ -364,6 +366,9 @@ class AbrController extends Logger implements AbrComponentAPI {
       ) {
         break;
       }
+    }
+    if (nextLoadLevel === -1) {
+      return;
     }
     // Only emergency switch down if it takes less time to load a new fragment at lowest level instead of continuing
     // to load the current one
@@ -399,7 +404,10 @@ class AbrController extends Logger implements AbrComponentAPI {
       1,
       1,
     );
-    if (bestSwitchLevel > -1) {
+    if (
+      bestSwitchLevel > -1 &&
+      (!codecSet || levels[bestSwitchLevel].codecSet === codecSet)
+    ) {
       nextLoadLevel = bestSwitchLevel;
     }
 
@@ -449,7 +457,14 @@ class AbrController extends Logger implements AbrComponentAPI {
             1,
           );
           if (lowestSwitchLevel === -1) {
-            lowestSwitchLevel = minAutoLevel;
+            // Fall back to the lowest level that keeps the current codec set
+            lowestSwitchLevel = nextLoadLevel;
+            for (let i = minAutoLevel; i < nextLoadLevel; i++) {
+              if (!codecSet || hls.levels[i].codecSet === codecSet) {
+                lowestSwitchLevel = i;
+                break;
+              }
+            }
           }
           hls.nextLoadLevel = hls.nextAutoLevel = lowestSwitchLevel;
           this.firstAutoFloor = Math.min(lowestSwitchLevel, hls.firstLevel);

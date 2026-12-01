@@ -218,6 +218,35 @@ describe('AbrController', function () {
       expect(abrController.nextAutoLevel).to.equal(5);
     });
   });
+
+  describe('emergency switch down', function () {
+    it('keeps the current codec set when the loading fragment is too slow', function () {
+      (hls as any).levelController._levels = getMultiCodecLevels();
+      (hls as any).levelController.currentLevelIndex = 6;
+      (hls as any)._media = {
+        paused: false,
+        playbackRate: 1,
+        readyState: 4,
+      };
+      setForwardBufferlength(sandbox, hls, 1);
+
+      const frag = new Fragment(PlaylistLevelType.MAIN, '');
+      frag.level = 6;
+      frag.duration = 6;
+      frag.bitrate = hls.levels[6].maxBitrate;
+      frag.stats = new LoadStats();
+      frag.stats.loading.start = performance.now() - 5000;
+      (abrController as any).fragCurrent = frag;
+      (abrController as any).lastLoadedFragLevel = 6;
+
+      (abrController as any)._abandonRulesCheck();
+
+      expect(hls.levels[hls.loadLevel].codecSet).to.equal('hevc,mp4a');
+
+      (abrController as any).clearTimer();
+      (hls as any)._media = null;
+    });
+  });
 });
 
 function loadAndBufferFragment(
