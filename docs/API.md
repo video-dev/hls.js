@@ -542,7 +542,7 @@ var config = {
   id3TrackController: ID3TrackController,
   timelineController: TimelineController,
   enableDateRangeMetadataCues: true,
-  enableMetadataCues: true,
+  enableEmsgMetadataCues: true,
   enableID3MetadataCues: true,
   enableWebVTT: true,
   enableIMSC1: true,
@@ -729,7 +729,7 @@ The amount of time that playback can progress without `currentTime` advancing be
 
 ### `highBufferWatchdogPeriod`
 
-(default 3s)
+(default: `2` seconds)
 
 if media element is expected to play and if currentTime has not moved for more than `highBufferWatchdogPeriod` and if there are more than `maxBufferHole` seconds buffered upfront, HLS.js will jump buffer gaps, or try to nudge playhead to recover playback
 
