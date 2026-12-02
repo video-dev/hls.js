@@ -13,6 +13,13 @@ class TestVideoParser extends BaseVideoParser {
     return this.parseNALu(track, new Uint8Array(data), false);
   }
 
+  public push(track: DemuxedVideoTrack, pts: number, dts: number) {
+    const sample = this.createVideoSample(false, pts, dts);
+    sample.frame = true;
+    sample.units.push({ data: new Uint8Array([0x01]), type: 1 });
+    this.pushAccessUnit(sample, track);
+  }
+
   public parsePES(
     _track: DemuxedVideoTrack,
     _textTrack: DemuxedUserdataTrack,
@@ -179,6 +186,51 @@ describe('BaseVideoParser', function () {
         { data: [0x06, 0xbb], type: 6 },
       ],
     });
+  });
+});
+
+describe('BaseVideoParser.pushAccessUnit', function () {
+  let parser: TestVideoParser;
+  let track: DemuxedVideoTrack;
+
+  beforeEach(function () {
+    parser = new TestVideoParser();
+    track = videoTrack();
+  });
+
+  const ptsOf = (samples: DemuxedVideoTrack['samples']) =>
+    samples.map((sample) => sample.pts);
+
+  it('keeps distinct presentation timestamps', function () {
+    parser.push(track, 3003, 0);
+    parser.push(track, 6006, 3003);
+    parser.push(track, 9009, 6006);
+
+    expect(ptsOf(track.samples)).to.deep.equal([3003, 6006, 9009]);
+  });
+
+  it('moves a presentation timestamp that repeats a recent frame by one tick', function () {
+    parser.push(track, 15015, 0);
+    parser.push(track, 11261, 3754);
+    parser.push(track, 15015, 7507);
+
+    expect(ptsOf(track.samples)).to.deep.equal([15015, 11261, 15016]);
+  });
+
+  it('keeps moving the timestamp until it is unique', function () {
+    parser.push(track, 15015, 0);
+    parser.push(track, 15016, 3754);
+    parser.push(track, 15015, 7507);
+
+    expect(ptsOf(track.samples)).to.deep.equal([15015, 15016, 15017]);
+  });
+
+  it('finds the twin in a previous fragment', function () {
+    parser.push(track, 15015, 0);
+    const nextFragment = videoTrack();
+    parser.push(nextFragment, 15015, 3754);
+
+    expect(ptsOf(nextFragment.samples)).to.deep.equal([15016]);
   });
 });
 
