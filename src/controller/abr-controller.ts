@@ -877,6 +877,7 @@ class AbrController extends Logger implements AbrComponentAPI {
             audioTracksByGroup,
             mediaCapabilities,
             this.supportedCache,
+            config.useSpatialRenderingCapabilities,
           );
           levelInfo.supportedPromise
             .then((decodingInfo) => {

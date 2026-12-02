@@ -15,6 +15,54 @@ declare const navigator: {
   mediaCapabilities?: MediaCapabilities;
 };
 
+// Level and audio group for DD+JOC (CHANNELS="16/JOC") with DD+ video
+function makeJocLevelAndTracks() {
+  const videoCodecs = ['hvc1.2.6.L93.B0'];
+  const audioCodecs = ['ec-3'];
+  const levelAttr = new AttrList(
+    `BANDWIDTH=5000000,CODECS="${videoCodecs.join(',')},${audioCodecs.join(',')}",FRAME-RATE=30,RESOLUTION=1920x1080,VIDEO-RANGE=PQ,AUDIO="ec3"`,
+  );
+  const level = new Level({
+    attrs: levelAttr,
+    bitrate: levelAttr.decimalInteger('BANDWIDTH'),
+    videoCodec: videoCodecs.join(','),
+    audioCodec: audioCodecs.join(','),
+    ...levelAttr.decimalResolution('RESOLUTION'),
+    name: '',
+    url: '',
+  });
+  const audioAttr = new AttrList(
+    `TYPE=AUDIO,LANGUAGE="en",NAME="English",AUTOSELECT=YES,DEFAULT=YES,CHANNELS="16/JOC",GROUP-ID="ec3",URI="a.m3u8"`,
+  ) as MediaAttributes;
+  const audioOption: MediaPlaylist = {
+    attrs: audioAttr,
+    groupId: audioAttr['GROUP-ID'] || '',
+    name: audioAttr.NAME || audioAttr.LANGUAGE || '',
+    default: audioAttr.bool('DEFAULT'),
+    autoselect: audioAttr.bool('AUTOSELECT'),
+    forced: audioAttr.bool('FORCED'),
+    channels: audioAttr.CHANNELS,
+    url: audioAttr.URI || '',
+    type: 'AUDIO',
+    id: 0,
+    bitrate: 0,
+    audioCodec: 'ec-3',
+  };
+  const audioTracksByGroup = {
+    hasDefaultAudio: true,
+    hasAutoSelectAudio: true,
+    groups: {
+      ec3: {
+        channels: { 16: 1 },
+        hasAutoSelect: true,
+        hasDefault: true,
+        tracks: [audioOption],
+      },
+    },
+  };
+  return { level, audioTracksByGroup };
+}
+
 describe('getMediaDecodingInfoPromise', function () {
   it('adds queries to cache', function () {
     if (!navigator.mediaCapabilities) {
@@ -72,56 +120,14 @@ describe('getMediaDecodingInfoPromise', function () {
     if (!navigator.mediaCapabilities) {
       return;
     }
-    const videoCodecs = ['hvc1.2.6.L93.B0'];
-    const audioCodecs = ['ec-3'];
-    const levelAttr = new AttrList(
-      `BANDWIDTH=5000000,CODECS="${videoCodecs.join(',')},${audioCodecs.join(',')}",FRAME-RATE=30,RESOLUTION=1920x1080,VIDEO-RANGE=PQ,AUDIO="ec3"`,
-    );
-    const level = new Level({
-      attrs: levelAttr,
-      bitrate: levelAttr.decimalInteger('BANDWIDTH'),
-      videoCodec: videoCodecs.join(','),
-      audioCodec: audioCodecs.join(','),
-      ...levelAttr.decimalResolution('RESOLUTION'),
-      name: '',
-      url: '',
-    });
-    const audioAttr = new AttrList(
-      `TYPE=AUDIO,LANGUAGE="en",NAME="English",AUTOSELECT=YES,DEFAULT=YES,CHANNELS="16/JOC",GROUP-ID="ec3",URI="a.m3u8"`,
-    ) as MediaAttributes;
-    const audioOption: MediaPlaylist = {
-      attrs: audioAttr,
-      groupId: audioAttr['GROUP-ID'] || '',
-      name: audioAttr.NAME || audioAttr.LANGUAGE || '',
-      default: audioAttr.bool('DEFAULT'),
-      autoselect: audioAttr.bool('AUTOSELECT'),
-      forced: audioAttr.bool('FORCED'),
-      channels: audioAttr.CHANNELS,
-      url: audioAttr.URI || '',
-      type: 'AUDIO',
-      id: 0,
-      bitrate: 0,
-      audioCodec: 'ec-3',
-    };
-
+    const { level, audioTracksByGroup } = makeJocLevelAndTracks();
     expect(level.codecSet).equals('hvc1,ec-3');
-
-    const audioTracksByGroup = {
-      hasDefaultAudio: true,
-      hasAutoSelectAudio: true,
-      groups: {
-        ec3: {
-          channels: { 16: 1 },
-          hasAutoSelect: true,
-          hasDefault: true,
-          tracks: [audioOption],
-        },
-      },
-    };
     return getMediaDecodingInfoPromise(
       level,
       audioTracksByGroup,
       navigator.mediaCapabilities,
+      undefined,
+      true,
     ).then((mediaDecodingInfo) => {
       expect(mediaDecodingInfo).to.have.property('supported');
       expect(mediaDecodingInfo).to.have.property('decodingInfoResults');
@@ -145,6 +151,24 @@ describe('getMediaDecodingInfoPromise', function () {
           spatialRendering: true,
         },
       });
+    });
+  });
+
+  it('omits spatialRendering for JOC tracks when useSpatialRendering is not enabled', function () {
+    if (!navigator.mediaCapabilities) {
+      return;
+    }
+    const { level, audioTracksByGroup } = makeJocLevelAndTracks();
+    return getMediaDecodingInfoPromise(
+      level,
+      audioTracksByGroup,
+      navigator.mediaCapabilities,
+      {},
+      false,
+    ).then((mediaDecodingInfo) => {
+      expect(mediaDecodingInfo.configurations[0].audio).to.not.have.property(
+        'spatialRendering',
+      );
     });
   });
 });
