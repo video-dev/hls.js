@@ -142,6 +142,7 @@ describe('getMediaDecodingInfoPromise', function () {
           contentType: 'audio/mp4;codecs=ec-3',
           channels: '16',
           bitrate: 768000,
+          spatialRendering: true,
         },
       });
     });

@@ -899,7 +899,9 @@ class AbrController extends Logger implements AbrComponentAPI {
                   )}`,
                 );
                 if (index > -1 && levels.length > 1) {
-                  this.log(`Removing unsupported level ${index}`);
+                  this.log(
+                    `Removing unsupported level ${index} (bitrate: ${levelInfo.bitrate}, codecSet: ${levelInfo.codecSet}, videoRange: ${levelInfo.videoRange}, score: ${levelInfo.score}, audioGroups: ${stringify(levelInfo.audioGroups)})`,
+                  );
                   this.hls.removeLevel(index);
                   if (this.hls.loadLevel === -1) {
                     this.hls.nextLoadLevel = 0;

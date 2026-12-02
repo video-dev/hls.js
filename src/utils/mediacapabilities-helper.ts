@@ -239,6 +239,9 @@ function makeAudioConfigurations(
         return tracks.reduce((configs, audioTrack) => {
           if (audioTrack.groupId === audioGroupId) {
             const channelsNumber = parseFloat(audioTrack.channels || '');
+            const isSpatial =
+              audioTrack.channels?.includes('JOC') ||
+              audioTrack.channels?.includes('IMS');
             audioCodecs.forEach((audioCodec) => {
               const audioConfiguration: AudioConfiguration = {
                 contentType: mimeTypeForCodec(audioCodec, 'audio'),
@@ -248,6 +251,9 @@ function makeAudioConfigurations(
               };
               if (channelsNumber) {
                 audioConfiguration.channels = '' + channelsNumber;
+              }
+              if (isSpatial) {
+                audioConfiguration.spatialRendering = true;
               }
               configs.push(audioConfiguration);
             });
