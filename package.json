@@ -107,7 +107,7 @@
     "chai": "6.2.2",
     "chart.js": "2.9.4",
     "chokidar": "3.6.0",
-    "chromedriver": "155.0.2",
+    "chromedriver": "158.0.1",
     "debounce": "1.2.1",
     "doctoc": "2.5.0",
     "es-check": "9.6.4",
