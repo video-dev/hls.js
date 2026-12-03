@@ -34,6 +34,41 @@ describe('TimelineController', function () {
     });
   });
 
+  describe('discontinuity domain state', function () {
+    const initPTS = { baseTime: 0, timescale: 90_000, trackId: -1 };
+
+    function unparsed(cc: number) {
+      const frag = new Fragment(PlaylistLevelType.SUBTITLE, '');
+      frag.cc = cc;
+      return { frag, payload: new ArrayBuffer(1) };
+    }
+
+    it('keeps unparsed fragments whose cc has no initPTS when initPTS is found', function () {
+      const pending = unparsed(2);
+      timelineController.unparsedFrags = [pending];
+      timelineController.onInitPtsFound(Events.INIT_PTS_FOUND, {
+        id: PlaylistLevelType.MAIN,
+        timestampOffsets: [initPTS],
+      });
+      expect(timelineController.unparsedFrags).to.deep.equal([pending]);
+    });
+
+    it('removes unparsed fragments and vttCCs older than the main startCC on level update', function () {
+      const old = unparsed(0);
+      const current = unparsed(2);
+      timelineController.unparsedFrags = [old, current];
+      timelineController.vttCCs[0] = { start: 0, prevCC: -1, new: false };
+      timelineController.vttCCs[2] = { start: 20, prevCC: 0, new: true };
+      timelineController.onLevelUpdated(Events.LEVEL_UPDATED, {
+        details: { startCC: 1 },
+        level: 0,
+      });
+      expect(timelineController.unparsedFrags).to.deep.equal([current]);
+      expect(timelineController.vttCCs[0]).to.be.undefined;
+      expect(timelineController.vttCCs[2]).to.exist;
+    });
+  });
+
   describe('mapped empty WebVTT parts', function () {
     function subtitleFragment(withMap: boolean) {
       const frag = new Fragment(PlaylistLevelType.SUBTITLE, '');
