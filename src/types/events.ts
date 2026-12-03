@@ -292,12 +292,6 @@ export interface TrackSwitchedData {
   id: number;
 }
 
-export interface SubtitleFragProcessed {
-  success: boolean;
-  frag: Fragment;
-  part: Part | null;
-}
-
 export interface FragChangedData {
   frag: MediaFragment;
   previousFrag: MediaFragment | null;
