@@ -388,6 +388,7 @@ export class SubtitleStreamController
       )
       .then((plaintext) => {
         if (this.fragContextChanged(frag)) {
+          this.fragmentTracker.removeFragment(frag);
           return;
         }
         this.hls.trigger(Events.FRAG_DECRYPTED, {
