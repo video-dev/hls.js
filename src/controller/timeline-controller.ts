@@ -23,6 +23,7 @@ import type {
   FragLoadingData,
   FragParsingUserdataData,
   InitPTSFoundData,
+  LevelUpdatedData,
   ManifestLoadedData,
   MediaAttachingData,
   MediaDetachingData,
@@ -102,6 +103,7 @@ export class TimelineController implements ComponentAPI {
     hls.on(Events.FRAG_PARSING_USERDATA, this.onFragParsingUserdata, this);
     hls.on(Events.FRAG_DECRYPTED, this.onFragDecrypted, this);
     hls.on(Events.INIT_PTS_FOUND, this.onInitPtsFound, this);
+    hls.on(Events.LEVEL_UPDATED, this.onLevelUpdated, this);
     hls.on(Events.SUBTITLE_TRACKS_CLEARED, this.onSubtitleTracksCleared, this);
     hls.on(Events.BUFFER_APPENDED, this.onBufferAppended, this);
     hls.on(Events.BUFFER_FLUSHING, this.onBufferFlushing, this);
@@ -119,6 +121,7 @@ export class TimelineController implements ComponentAPI {
     hls.off(Events.FRAG_PARSING_USERDATA, this.onFragParsingUserdata, this);
     hls.off(Events.FRAG_DECRYPTED, this.onFragDecrypted, this);
     hls.off(Events.INIT_PTS_FOUND, this.onInitPtsFound, this);
+    hls.off(Events.LEVEL_UPDATED, this.onLevelUpdated, this);
     hls.off(Events.SUBTITLE_TRACKS_CLEARED, this.onSubtitleTracksCleared, this);
     hls.off(Events.BUFFER_APPENDED, this.onBufferAppended, this);
     hls.off(Events.BUFFER_FLUSHING, this.onBufferFlushing, this);
@@ -202,21 +205,34 @@ export class TimelineController implements ComponentAPI {
     // Due to asynchronous processing, initial PTS may arrive later than the first VTT fragments are loaded.
     // Parse any unparsed fragments upon receiving the initial PTS.
     if (unparsedFrags.length) {
-      this.unparsedFrags = [];
+      const waitingForMainPTSToParse = [] as typeof unparsedFrags;
       unparsedFrags.forEach((data) => {
         if (this.initPTS[data.frag.cc]) {
           this.onFragLoaded(Events.FRAG_LOADED, data as FragLoadedData);
         } else {
-          this.hls.trigger(Events.SUBTITLE_FRAG_PROCESSED, {
-            success: false,
-            frag: data.frag,
-            part: null,
-            error: new Error(
-              'Subtitle discontinuity domain does not match main',
-            ),
-          });
+          waitingForMainPTSToParse.push(data);
         }
       });
+      this.unparsedFrags = waitingForMainPTSToParse;
+    }
+  }
+
+  private onLevelUpdated(
+    event: Events.LEVEL_UPDATED,
+    { details }: LevelUpdatedData,
+  ) {
+    const { startCC } = details;
+    const { vttCCs } = this;
+    if (this.unparsedFrags.length) {
+      this.unparsedFrags = this.unparsedFrags.filter(
+        (data) => data.frag.cc >= startCC,
+      );
+    }
+    for (const key in vttCCs) {
+      const cc = parseInt(key);
+      if (cc < startCC) {
+        delete vttCCs[cc];
+      }
     }
   }
 
@@ -464,9 +480,6 @@ export class TimelineController implements ComponentAPI {
         });
       },
       (error) => {
-        hls.logger.log(
-          `Cannot parse IMSC1 (sn: ${frag.sn} @${frag.start}): ${error}`,
-        );
         hls.trigger(Events.SUBTITLE_FRAG_PROCESSED, {
           success: false,
           frag,

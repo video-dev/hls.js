@@ -28,7 +28,7 @@ import type {
   FragLoadedData,
   LevelLoadedData,
   MediaDetachingData,
-  SubtitleFragProcessed,
+  SubtitleFragProcessedData,
   SubtitleTracksUpdatedData,
   TrackLoadedData,
   TrackSwitchedData,
@@ -126,16 +126,14 @@ export class SubtitleStreamController
 
   private onSubtitleFragProcessed(
     event: Events.SUBTITLE_FRAG_PROCESSED,
-    data: SubtitleFragProcessed,
+    data: SubtitleFragProcessedData,
   ) {
-    const { frag, part, success } = data;
-    if (!success) {
-      return;
-    }
-
+    const { frag, part } = data;
     const buffered = (this.tracksBuffered[frag.level] ||= []);
-    if (!buffered) {
-      return;
+    if (!data.success) {
+      this.warn(
+        `Could not parse sn: ${frag.sn}${part ? ' p: ' + part.index : ''} cc: ${frag.cc} (${data.error?.message})`,
+      );
     }
 
     // Create/update a buffered array matching the interface used by BufferHelper.bufferedInfo
@@ -390,6 +388,7 @@ export class SubtitleStreamController
       )
       .then((plaintext) => {
         if (this.fragContextChanged(frag)) {
+          this.fragmentTracker.removeFragment(frag);
           return;
         }
         this.hls.trigger(Events.FRAG_DECRYPTED, {
@@ -425,10 +424,11 @@ export class SubtitleStreamController
       ) {
         return;
       }
-      const { currentTrackId, levels } = this;
+      const { currentTrackId, levels, mainDetails } = this;
       const track = levels[currentTrackId];
       const trackDetails = track?.details;
       if (
+        !mainDetails ||
         !trackDetails ||
         this.waitForLive(track) ||
         this.waitForCdnTuneIn(trackDetails)
@@ -471,6 +471,9 @@ export class SubtitleStreamController
           this.fragmentTracker.getState(prevFrag) === FragmentState.NOT_LOADED
         ) {
           frag = prevFrag;
+        }
+        if (frag.cc < mainDetails.startCC || frag.cc > mainDetails.endCC) {
+          return;
         }
       }
       this.loadFragment(frag, track, targetBufferTime);

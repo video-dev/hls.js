@@ -431,7 +431,8 @@ export default class BaseStreamController
         if (beforeFragment || pastFragment) {
           // Only abort an active fragment load if the seek is past the fragment or the fragment isn't nearly downloaded
           if (
-            fragCurrent.loader &&
+            (fragCurrent.loader ||
+              fragCurrent.type === PlaylistLevelType.SUBTITLE) &&
             (pastFragment || !this.isFragmentNearlyDownloaded(fragCurrent))
           ) {
             this.log(
