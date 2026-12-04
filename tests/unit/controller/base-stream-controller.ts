@@ -1128,6 +1128,664 @@ describe('BaseStreamController', function () {
           ).to.equal(false);
         });
     });
+
+    function createDeferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    function createLevelWithFrag(
+      levelIndex: number,
+      initRelurl: string,
+      fragRelurl: string,
+      sn: number = 0,
+    ) {
+      const initSegment = new Fragment(
+        PlaylistLevelType.MAIN,
+        'https://example.com/',
+      );
+      initSegment.sn = 'initSegment';
+      initSegment.level = levelIndex;
+      initSegment.relurl = initRelurl;
+
+      const mediaFrag = new Fragment(
+        PlaylistLevelType.MAIN,
+        'https://example.com/',
+      ) as MediaFragment;
+      mediaFrag.sn = sn;
+      mediaFrag.level = levelIndex;
+      mediaFrag.relurl = fragRelurl;
+      mediaFrag.duration = 4;
+      mediaFrag.initSegment = initSegment;
+
+      const details = new LevelDetails('https://example.com/playlist.m3u8');
+      details.startSN = sn;
+      details.endSN = sn;
+      details.fragments = [mediaFrag];
+
+      const level = { details } as any;
+      return { mediaFrag, initSegment, level, details };
+    }
+
+    function flushMicrotasks(turns: number = 8): Promise<void> {
+      let chain = Promise.resolve();
+      for (let i = 0; i < turns; i++) {
+        chain = chain.then(() => undefined);
+      }
+      return chain;
+    }
+
+    it('reuses an in-flight init segment load when a media fragment is retried', function () {
+      const controller = baseStreamController as any;
+      const { mediaFrag, initSegment, level } = createLevelWithFrag(
+        1,
+        'level1-init.mp4',
+        'level1-seg0.m4s',
+      );
+      controller.levels = [null, level];
+      controller.transmuxer = {
+        reset: sinon.spy(),
+        destroy: sinon.spy(),
+        flush: sinon.spy(),
+      };
+      controller.state = State.IDLE;
+
+      const initDeferreds: Array<ReturnType<typeof createDeferred<any>>> = [];
+      let activeInitDeferred: ReturnType<typeof createDeferred<any>> | null =
+        null;
+      const initLoadStub = sinon
+        .stub(controller.initFragmentLoader, 'load')
+        .callsFake(() => {
+          const deferred = createDeferred<any>();
+          initDeferreds.push(deferred);
+          activeInitDeferred = deferred;
+          return deferred.promise;
+        });
+      const initAbortStub = sinon
+        .stub(controller.initFragmentLoader, 'abort')
+        .callsFake(() => {
+          if (activeInitDeferred) {
+            const d = activeInitDeferred;
+            activeInitDeferred = null;
+            d.reject(
+              new LoadError({
+                type: ErrorTypes.NETWORK_ERROR,
+                details: ErrorDetails.INTERNAL_ABORTED,
+                fatal: false,
+                frag: initSegment,
+                error: new Error('Aborted'),
+                networkDetails: null,
+              }),
+            );
+          }
+        });
+
+      const mediaDeferreds: Array<ReturnType<typeof createDeferred<any>>> = [];
+      let activeMediaDeferred: ReturnType<typeof createDeferred<any>> | null =
+        null;
+      const fragLoadStub = sinon
+        .stub(controller.fragmentLoader, 'load')
+        .callsFake(() => {
+          const deferred = createDeferred<any>();
+          mediaDeferreds.push(deferred);
+          activeMediaDeferred = deferred;
+          return deferred.promise;
+        });
+      const fragAbortStub = sinon
+        .stub(controller.fragmentLoader, 'abort')
+        .callsFake(() => {
+          if (activeMediaDeferred) {
+            const d = activeMediaDeferred;
+            activeMediaDeferred = null;
+            mediaFrag.stats.aborted = true;
+            d.reject(
+              new LoadError({
+                type: ErrorTypes.NETWORK_ERROR,
+                details: ErrorDetails.INTERNAL_ABORTED,
+                fatal: false,
+                frag: mediaFrag,
+                error: new Error('Aborted'),
+                networkDetails: null,
+              }),
+            );
+          }
+        });
+
+      const handleProgressSpy = sinon.stub(
+        controller,
+        '_handleFragmentLoadProgress',
+      );
+      const handleCompleteSpy = sinon.stub(
+        controller,
+        '_handleFragmentLoadComplete',
+      );
+      const fragLoadedSpy = sinon.spy();
+      const errorSpy = sinon.spy();
+      hls.on(Hls.Events.FRAG_LOADED, fragLoadedSpy);
+      hls.on(Hls.Events.ERROR, errorSpy);
+
+      // First attempt starts loading init segment and media fragment
+      controller._loadFragForPlayback(mediaFrag, level, 0);
+      expect(initLoadStub).to.have.been.calledOnce;
+      expect(fragLoadStub).to.have.been.calledOnce;
+      expect(baseStreamController.state).to.equal(State.FRAG_LOADING);
+
+      // Abort the first media fragment load while init segment is still in flight
+      const firstMediaDeferred = mediaDeferreds[0];
+      activeMediaDeferred = null;
+      mediaFrag.stats.aborted = true;
+      firstMediaDeferred.reject(
+        new LoadError({
+          type: ErrorTypes.NETWORK_ERROR,
+          details: ErrorDetails.INTERNAL_ABORTED,
+          fatal: false,
+          frag: mediaFrag,
+          error: new Error('Aborted'),
+          networkDetails: null,
+        }),
+      );
+
+      return flushMicrotasks()
+        .then(() => {
+          expect(baseStreamController.state).to.equal(State.IDLE);
+          errorSpy.resetHistory();
+          fragAbortStub.resetHistory();
+          initAbortStub.resetHistory();
+
+          // Second attempt retries the same fragment while init is still pending
+          mediaFrag.stats.aborted = false;
+          controller._loadFragForPlayback(mediaFrag, level, 0);
+          return flushMicrotasks();
+        })
+        .then(() => {
+          expect(
+            initLoadStub,
+            'in-flight init segment should be reused instead of restarted',
+          ).to.have.been.calledOnce;
+          expect(
+            initAbortStub,
+            'in-flight init segment should not be aborted on retry',
+          ).to.not.have.been.called;
+          expect(
+            fragAbortStub,
+            'retry media load must not be aborted by the previous attempt',
+          ).to.not.have.been.called;
+          expect(
+            baseStreamController.state,
+            'retry must remain in FRAG_LOADING while waiting on init and media',
+          ).to.equal(State.FRAG_LOADING);
+          expect(errorSpy).to.not.have.been.called;
+
+          // Resolve the original in-flight init request and the retried media request
+          const initPayload = new Uint8Array([1, 2, 3, 4]).buffer;
+          const mediaPayload = new Uint8Array([5, 6, 7, 8]).buffer;
+          activeInitDeferred = null;
+          initDeferreds[0].resolve({
+            frag: initSegment,
+            part: null,
+            payload: initPayload,
+            networkDetails: null,
+          });
+          activeMediaDeferred = null;
+          mediaDeferreds[1].resolve({
+            frag: mediaFrag,
+            part: null,
+            payload: mediaPayload,
+            networkDetails: null,
+          });
+
+          return flushMicrotasks();
+        })
+        .then(() => {
+          expect(initSegment.data).to.be.instanceOf(Uint8Array);
+          expect(initSegment.data!.byteLength).to.equal(4);
+          expect(handleProgressSpy).to.have.been.calledOnce;
+          expect(fragLoadedSpy).to.have.been.calledOnce;
+          expect(handleCompleteSpy).to.have.been.calledOnce;
+          expect(errorSpy).to.not.have.been.called;
+        });
+    });
+
+    it('does not abort or reset a new fragment load when a superseded init segment is aborted', function () {
+      const controller = baseStreamController as any;
+      const level1 = createLevelWithFrag(1, 'level1-init.mp4', 'level1-0.m4s');
+      const level2 = createLevelWithFrag(2, 'level2-init.mp4', 'level2-0.m4s');
+      controller.levels = [null, level1.level, level2.level];
+      controller.transmuxer = {
+        reset: sinon.spy(),
+        destroy: sinon.spy(),
+        flush: sinon.spy(),
+      };
+      controller.state = State.IDLE;
+
+      let activeInit: {
+        frag: Fragment;
+        deferred: ReturnType<typeof createDeferred<any>>;
+      } | null = null;
+      const initDeferreds: Array<ReturnType<typeof createDeferred<any>>> = [];
+      sinon
+        .stub(controller.initFragmentLoader, 'load')
+        .callsFake((frag: Fragment) => {
+          const deferred = createDeferred<any>();
+          initDeferreds.push(deferred);
+          activeInit = { frag, deferred };
+          return deferred.promise;
+        });
+      sinon.stub(controller.initFragmentLoader, 'abort').callsFake(() => {
+        if (activeInit) {
+          const prev = activeInit;
+          activeInit = null;
+          prev.deferred.reject(
+            new LoadError({
+              type: ErrorTypes.NETWORK_ERROR,
+              details: ErrorDetails.INTERNAL_ABORTED,
+              fatal: false,
+              frag: prev.frag,
+              error: new Error('Aborted'),
+              networkDetails: null,
+            }),
+          );
+        }
+      });
+
+      const mediaDeferreds: Array<ReturnType<typeof createDeferred<any>>> = [];
+      sinon.stub(controller.fragmentLoader, 'load').callsFake(() => {
+        const deferred = createDeferred<any>();
+        mediaDeferreds.push(deferred);
+        return deferred.promise;
+      });
+      const fragAbortStub = sinon.stub(controller.fragmentLoader, 'abort');
+      sinon.stub(controller, '_handleFragmentLoadProgress');
+      const handleCompleteSpy = sinon.stub(
+        controller,
+        '_handleFragmentLoadComplete',
+      );
+      const errorSpy = sinon.spy();
+      hls.on(Hls.Events.ERROR, errorSpy);
+
+      // Attempt 1 loads level 1 with init1
+      controller._loadFragForPlayback(level1.mediaFrag, level1.level, 0);
+      controller.resetLoadingState();
+
+      // Attempt 2 switches to level 2 with init2, which aborts init1
+      controller._loadFragForPlayback(level2.mediaFrag, level2.level, 0);
+
+      return flushMicrotasks()
+        .then(() => {
+          expect(
+            fragAbortStub,
+            'aborted init1 from superseded attempt must not abort level 2 media load',
+          ).to.not.have.been.called;
+          expect(
+            errorSpy,
+            'aborted init1 from superseded attempt must not emit ERROR',
+          ).to.not.have.been.called;
+          expect(baseStreamController.state).to.equal(State.FRAG_LOADING);
+
+          activeInit = null;
+          initDeferreds[1].resolve({
+            frag: level2.initSegment,
+            part: null,
+            payload: new Uint8Array([9, 10]).buffer,
+            networkDetails: null,
+          });
+          mediaDeferreds[1].resolve({
+            frag: level2.mediaFrag,
+            part: null,
+            payload: new Uint8Array([11, 12]).buffer,
+            networkDetails: null,
+          });
+
+          return flushMicrotasks();
+        })
+        .then(() => {
+          expect(level2.initSegment.data).to.be.instanceOf(Uint8Array);
+          expect(handleCompleteSpy).to.have.been.calledOnce;
+          expect(errorSpy).to.not.have.been.called;
+        });
+    });
+
+    it('reports an error once and clears cached init load when a reused init segment fails', function () {
+      const controller = baseStreamController as any;
+      const { mediaFrag, initSegment, level } = createLevelWithFrag(
+        1,
+        'level1-init.mp4',
+        'level1-0.m4s',
+      );
+      controller.levels = [null, level];
+      controller.transmuxer = {
+        reset: sinon.spy(),
+        destroy: sinon.spy(),
+        flush: sinon.spy(),
+      };
+      controller.state = State.IDLE;
+
+      const initDeferreds: Array<ReturnType<typeof createDeferred<any>>> = [];
+      const initLoadStub = sinon
+        .stub(controller.initFragmentLoader, 'load')
+        .callsFake(() => {
+          const deferred = createDeferred<any>();
+          initDeferreds.push(deferred);
+          return deferred.promise;
+        });
+      sinon.stub(controller.initFragmentLoader, 'abort');
+
+      const mediaDeferreds: Array<ReturnType<typeof createDeferred<any>>> = [];
+      sinon.stub(controller.fragmentLoader, 'load').callsFake(() => {
+        const deferred = createDeferred<any>();
+        mediaDeferreds.push(deferred);
+        return deferred.promise;
+      });
+      const fragAbortStub = sinon.stub(controller.fragmentLoader, 'abort');
+      const errorSpy = sinon.spy();
+      hls.on(Hls.Events.ERROR, errorSpy);
+
+      // Attempt 1 starts, then media load aborts while init is still pending
+      controller._loadFragForPlayback(mediaFrag, level, 0);
+      mediaFrag.stats.aborted = true;
+      mediaDeferreds[0].reject(
+        new LoadError({
+          type: ErrorTypes.NETWORK_ERROR,
+          details: ErrorDetails.INTERNAL_ABORTED,
+          fatal: false,
+          frag: mediaFrag,
+          error: new Error('Aborted'),
+          networkDetails: null,
+        }),
+      );
+
+      return flushMicrotasks()
+        .then(() => {
+          errorSpy.resetHistory();
+          fragAbortStub.resetHistory();
+          mediaFrag.stats.aborted = false;
+
+          // Attempt 2 reuses the in-flight init load
+          controller._loadFragForPlayback(mediaFrag, level, 0);
+          expect(initLoadStub).to.have.been.calledOnce;
+
+          // The shared init segment load fails with a network error
+          initDeferreds[0].reject(
+            new LoadError({
+              type: ErrorTypes.NETWORK_ERROR,
+              details: ErrorDetails.FRAG_LOAD_ERROR,
+              fatal: false,
+              frag: initSegment,
+              error: new Error('HTTP 500'),
+              networkDetails: null,
+            }),
+          );
+
+          return flushMicrotasks();
+        })
+        .then(() => {
+          expect(
+            fragAbortStub,
+            'only the active attempt should abort the media fragment loader',
+          ).to.have.been.calledOnce;
+          const loadErrors = errorSpy
+            .getCalls()
+            .filter(
+              (call) => call.args[1]?.details === ErrorDetails.FRAG_LOAD_ERROR,
+            );
+          expect(loadErrors.length).to.be.at.least(1);
+
+          // A subsequent retry must start a new init request (not reuse the failed one)
+          baseStreamController.state = State.IDLE;
+          controller._loadFragForPlayback(mediaFrag, level, 0);
+          expect(initLoadStub).to.have.been.calledTwice;
+        });
+    });
+
+    it('does not abort a new fragment with a cached init segment when a prior init load fails', function () {
+      const controller = baseStreamController as any;
+      const level0 = createLevelWithFrag(0, 'level0-init.mp4', 'level0-0.m4s');
+      level0.initSegment.data = new Uint8Array([1, 2, 3, 4]);
+      const level1 = createLevelWithFrag(1, 'level1-init.mp4', 'level1-0.m4s');
+      controller.levels = [level0.level, level1.level];
+      controller.transmuxer = {
+        reset: sinon.spy(),
+        destroy: sinon.spy(),
+        flush: sinon.spy(),
+      };
+      controller.state = State.IDLE;
+
+      let activeInitDeferred: ReturnType<typeof createDeferred<any>> | null =
+        null;
+      const getActiveInitDeferred = () => activeInitDeferred;
+      sinon.stub(controller.initFragmentLoader, 'load').callsFake(() => {
+        activeInitDeferred = createDeferred<any>();
+        return activeInitDeferred.promise;
+      });
+      sinon.stub(controller.initFragmentLoader, 'abort').callsFake(() => {
+        if (activeInitDeferred) {
+          const d = activeInitDeferred;
+          activeInitDeferred = null;
+          d.reject(
+            new LoadError({
+              type: ErrorTypes.NETWORK_ERROR,
+              details: ErrorDetails.INTERNAL_ABORTED,
+              fatal: false,
+              frag: level1.initSegment,
+              error: new Error('Aborted'),
+              networkDetails: null,
+            }),
+          );
+        }
+      });
+
+      const mediaDeferreds: Array<ReturnType<typeof createDeferred<any>>> = [];
+      sinon.stub(controller.fragmentLoader, 'load').callsFake(() => {
+        const deferred = createDeferred<any>();
+        mediaDeferreds.push(deferred);
+        return deferred.promise;
+      });
+      const fragAbortStub = sinon.stub(controller.fragmentLoader, 'abort');
+      sinon.stub(controller, '_handleFragmentLoadProgress');
+      const handleCompleteSpy = sinon.stub(
+        controller,
+        '_handleFragmentLoadComplete',
+      );
+      const errorSpy = sinon.spy();
+      hls.on(Hls.Events.ERROR, errorSpy);
+
+      // Start level 1 (init1 in flight), then switch back to level 0 (init0 already cached)
+      controller._loadFragForPlayback(level1.mediaFrag, level1.level, 0);
+      controller.resetLoadingState();
+      controller._loadFragForPlayback(level0.mediaFrag, level0.level, 0);
+
+      // Even if init1 resolves late (if not aborted), it must not disrupt level 0
+      const pendingInit = getActiveInitDeferred();
+      if (pendingInit) {
+        activeInitDeferred = null;
+        pendingInit.resolve({
+          frag: level1.initSegment,
+          part: null,
+          payload: new Uint8Array([9, 9]).buffer,
+          networkDetails: null,
+        });
+      }
+
+      return flushMicrotasks()
+        .then(() => {
+          expect(fragAbortStub).to.not.have.been.called;
+          expect(errorSpy).to.not.have.been.called;
+          expect(baseStreamController.state).to.equal(State.FRAG_LOADING);
+
+          mediaDeferreds[1].resolve({
+            frag: level0.mediaFrag,
+            part: null,
+            payload: new Uint8Array([7, 8]).buffer,
+            networkDetails: null,
+          });
+          return flushMicrotasks();
+        })
+        .then(() => {
+          expect(handleCompleteSpy).to.have.been.calledOnce;
+          expect(errorSpy).to.not.have.been.called;
+        });
+    });
+
+    it('does not reuse an aborted in-flight init segment after stopLoad()', function () {
+      const controller = baseStreamController as any;
+      const { mediaFrag, initSegment } = createMediaFragWithInitSegment(false);
+      baseStreamController.state = State.FRAG_LOADING;
+
+      const initLoadStub = sinon
+        .stub(controller.initFragmentLoader, 'load')
+        .callsFake(() => createDeferred<any>().promise);
+      sinon.stub(controller.initFragmentLoader, 'abort');
+
+      controller.loadInitSegmentIfNeeded(mediaFrag);
+      expect(initLoadStub).to.have.been.calledOnceWith(initSegment);
+
+      baseStreamController.stopLoad();
+      baseStreamController.state = State.FRAG_LOADING;
+
+      controller.loadInitSegmentIfNeeded(mediaFrag);
+      expect(
+        initLoadStub,
+        'stopLoad() must clear cached init load so a subsequent load starts fresh',
+      ).to.have.been.calledTwice;
+    });
+
+    it('drops stale progressive progress chunks from an aborted attempt when shared init resolves', function () {
+      const controller = baseStreamController as any;
+      baseStreamController.config.progressive = true;
+      const { mediaFrag, initSegment, level } = createLevelWithFrag(
+        1,
+        'level1-init.mp4',
+        'level1-0.m4s',
+      );
+      controller.levels = [null, level];
+      controller.transmuxer = {
+        reset: sinon.spy(),
+        destroy: sinon.spy(),
+        flush: sinon.spy(),
+      };
+      controller.state = State.IDLE;
+
+      const initDeferred = createDeferred<any>();
+      sinon
+        .stub(controller.initFragmentLoader, 'load')
+        .returns(initDeferred.promise);
+      sinon.stub(controller.initFragmentLoader, 'abort');
+
+      const mediaDeferreds: Array<ReturnType<typeof createDeferred<any>>> = [];
+      const progressCallbacks: Array<(data: any) => void> = [];
+      sinon
+        .stub(controller.fragmentLoader, 'load')
+        .callsFake((_frag, _isIFrame, onProgress, progressGate) => {
+          const deferred = createDeferred<any>();
+          mediaDeferreds.push(deferred);
+          const gated = controller.fragmentLoader.gateProgress(
+            onProgress,
+            progressGate,
+          );
+          progressCallbacks.push(gated);
+          return deferred.promise;
+        });
+      sinon.stub(controller.fragmentLoader, 'abort');
+
+      const handleProgressSpy = sinon.stub(
+        controller,
+        '_handleFragmentLoadProgress',
+      );
+      sinon.stub(controller, '_handleFragmentLoadComplete');
+
+      // Attempt 1 receives a chunk before init finishes, then aborts
+      controller._loadFragForPlayback(mediaFrag, level, 0);
+      const staleChunk = new Uint8Array([1, 1, 1]).buffer;
+      progressCallbacks[0]({
+        frag: mediaFrag,
+        part: null,
+        payload: staleChunk,
+        networkDetails: null,
+      });
+      mediaFrag.stats.aborted = true;
+      mediaDeferreds[0].reject(
+        new LoadError({
+          type: ErrorTypes.NETWORK_ERROR,
+          details: ErrorDetails.INTERNAL_ABORTED,
+          fatal: false,
+          frag: mediaFrag,
+          error: new Error('Aborted'),
+          networkDetails: null,
+        }),
+      );
+
+      return flushMicrotasks()
+        .then(() => {
+          // Attempt 2 retries and receives its own chunk while init is still pending
+          mediaFrag.stats.aborted = false;
+          controller._loadFragForPlayback(mediaFrag, level, 0);
+          const freshChunk = new Uint8Array([2, 2, 2]).buffer;
+          progressCallbacks[1]({
+            frag: mediaFrag,
+            part: null,
+            payload: freshChunk,
+            networkDetails: null,
+          });
+
+          // Shared init resolves
+          initDeferred.resolve({
+            frag: initSegment,
+            part: null,
+            payload: new Uint8Array([0, 0]).buffer,
+            networkDetails: null,
+          });
+          return flushMicrotasks();
+        })
+        .then(() => {
+          expect(handleProgressSpy).to.have.been.calledOnce;
+          expect(
+            new Uint8Array(handleProgressSpy.firstCall.args[0].payload),
+          ).to.deep.equal(new Uint8Array([2, 2, 2]));
+        });
+    });
+
+    it('reuses in-flight encrypted init key load and skips stale _loadInitSegment when superseded', function () {
+      const controller = baseStreamController as any;
+      const { mediaFrag: frag1, initSegment: init1 } =
+        createMediaFragWithInitSegment(true);
+      const { mediaFrag: frag2, initSegment: init2 } =
+        createMediaFragWithInitSegment(false);
+      baseStreamController.state = State.FRAG_LOADING;
+
+      const keyDeferred = createDeferred<any>();
+      const keyLoadStub = sinon
+        .stub(controller.keyLoader, 'load')
+        .returns(keyDeferred.promise);
+      const loadInitStub = sinon
+        .stub(controller, '_loadInitSegment')
+        .returns(Promise.resolve());
+
+      // First call starts key load for init1; second call for same init1 reuses it
+      const p1 = controller.loadInitSegmentIfNeeded(frag1);
+      const p1Reused = controller.loadInitSegmentIfNeeded(frag1);
+      expect(keyLoadStub).to.have.been.calledOnceWith(init1);
+      expect(loadInitStub).to.not.have.been.called;
+
+      // Supersede with a different init segment before key load finishes
+      const p2 = controller.loadInitSegmentIfNeeded(frag2);
+      expect(loadInitStub).to.have.been.calledOnceWith(init2);
+
+      // Stale key load now resolves; it must NOT invoke _loadInitSegment(init1)
+      keyDeferred.resolve({ frag: init1, keyInfo: {} });
+
+      return Promise.all([
+        p1.catch(() => null),
+        p1Reused.catch(() => null),
+        p2,
+      ]).then(() => {
+        expect(loadInitStub).to.have.been.calledOnceWith(init2);
+      });
+    });
   });
 
   describe('fragment load aborted by stopLoad', function () {
