@@ -721,6 +721,30 @@ oceans_aes-audio=65000-video=236000-3.ts
     });
   });
 
+  it('parse AES encrypted URLs, with a short IV padded to 16 bytes', function () {
+    const level = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:6
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x1
+#EXTINF:6.0,
+segment.ts
+#EXT-X-ENDLIST`;
+    const result = M3U8Parser.parseLevelPlaylist(
+      level,
+      'http://foo.com/adaptive/short_iv.m3u8',
+      0,
+      PlaylistLevelType.MAIN,
+      0,
+      null,
+    );
+    expect(result.fragments[0].decryptdata?.iv).to.deep.equal(
+      new Uint8Array([
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x01,
+      ]),
+    );
+  });
+
   it('parse AES encrypted URLs, with implicit IV', function () {
     const level = `#EXTM3U
 #EXT-X-VERSION:1
