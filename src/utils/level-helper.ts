@@ -363,7 +363,12 @@ function mergeDateRanges(
   logger: ILogger,
 ): Record<string, DateRange | undefined> {
   const { dateRanges: deltaDateRanges, recentlyRemovedDateranges } = newDetails;
-  const dateRanges = Object.assign({}, oldDateRanges);
+  // Keep the null prototype from LevelDetails so an ID that matches an
+  // Object.prototype property is not mistaken for an existing DateRange.
+  const dateRanges = Object.assign(
+    Object.create(null),
+    oldDateRanges,
+  ) as Record<string, DateRange | undefined>;
   if (recentlyRemovedDateranges) {
     recentlyRemovedDateranges.forEach((id) => {
       delete dateRanges[id];
