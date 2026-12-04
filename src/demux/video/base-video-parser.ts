@@ -13,9 +13,11 @@ const ANNEX_B_START_CODE_MARKER = 0x01;
 const MIN_START_CODE_ZERO_RUN = 2;
 const MAX_START_CODE_ZERO_RUN = 3;
 const NAL_UNIT_TYPE_PENDING = -1;
+const RECENT_PTS_COUNT = 8;
 
 abstract class BaseVideoParser {
   protected VideoSample: ParsedVideoSample | null = null;
+  private recentPts: number[] = [];
 
   protected createVideoSample(
     key: boolean,
@@ -67,8 +69,23 @@ abstract class BaseVideoParser {
           return;
         }
       }
+      VideoSample.pts = this.uniquePts(VideoSample.pts);
       videoTrack.samples.push(VideoSample as VideoSample);
     }
+  }
+
+  // On a repeated PTS, MSE evicts the earlier frame and the frames that
+  // depend on it up to the next keyframe.
+  private uniquePts(pts: number): number {
+    const recentPts = this.recentPts;
+    while (recentPts.indexOf(pts) !== -1) {
+      pts++;
+    }
+    recentPts.push(pts);
+    if (recentPts.length > RECENT_PTS_COUNT) {
+      recentPts.shift();
+    }
+    return pts;
   }
 
   abstract parsePES(
