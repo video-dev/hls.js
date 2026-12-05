@@ -4,7 +4,7 @@ import type { LevelDetails } from '../loader/level-details';
 import type { ParsedMultivariantPlaylist } from '../loader/m3u8-parser';
 
 const DECIMAL_RESOLUTION_REGEX = /^(\d+)x(\d+)$/;
-const ATTR_LIST_REGEX = /(.+?)=(".*?"|.*?)(?:,|$)/g;
+const ATTR_LIST_REGEX = /(.[^=]*)=("[^"]*"|[^,]*)(?:,|$)/y;
 
 // adapted from https://github.com/kanongil/node-m3u8parse/blob/master/attrlist.js
 export class AttrList {
