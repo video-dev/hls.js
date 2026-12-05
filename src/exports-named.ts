@@ -10,6 +10,11 @@ import ContentSteeringController from './controller/content-steering-controller'
 import EMEController from './controller/eme-controller';
 import ErrorController from './controller/error-controller';
 import FPSController from './controller/fps-controller';
+import GapController from './controller/gap-controller';
+import ID3TrackController from './controller/id3-track-controller';
+import InterstitialsController from './controller/interstitials-controller';
+import LatencyController from './controller/latency-controller';
+import StreamController from './controller/stream-controller';
 import SubtitleTrackController from './controller/subtitle-track-controller';
 import Hls from './hls';
 import M3U8Parser from './loader/m3u8-parser';
@@ -34,6 +39,11 @@ export {
   EMEController,
   ErrorController,
   FPSController,
+  GapController,
+  ID3TrackController,
+  InterstitialsController,
+  LatencyController,
+  StreamController,
   SubtitleTrackController,
   BaseLoader,
   XhrLoader,
@@ -45,6 +55,7 @@ export {
 export { Events } from './events';
 export { ErrorTypes, ErrorDetails } from './errors';
 export { Level } from './types/level';
+export { IFrameController } from './controller/iframe-controller';
 export { TimelineController } from './controller/timeline-controller';
 export { SubtitleStreamController } from './controller/subtitle-stream-controller';
 export {
