@@ -565,10 +565,11 @@ class PassThroughRemuxer extends Logger implements Remuxer {
             : videoSampleCount;
       track.independent = independent;
       track.firstKeyFrame = firstKeyFrame;
-      if (independent && videoSampleTimestamps.keyFrameStart) {
+      if (independent && videoSampleTimestamps.keyFrameStart !== undefined) {
         track.firstKeyFramePTS =
-          (videoSampleTimestamps.keyFrameStart - initPTS.baseTime) /
-          initPTS.timescale;
+          videoSampleTimestamps.keyFrameStart /
+            videoSampleTimestamps.timescale -
+          initPTS.baseTime / initPTS.timescale;
       }
       if (!isVideoContiguous) {
         result.independent = independent;
