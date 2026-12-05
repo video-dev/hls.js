@@ -444,27 +444,18 @@ class PassThroughRemuxer extends Logger implements Remuxer {
     // A later chunk of the same segment (progressive loading) keeps the initPTS checked on the segment's first
     // chunk. Checking it again against the segment start (timeOffset) would remap every chunk to that start.
     const continuesSegment = !!initPTS && chunkMeta.id > 1;
-
-    // Rounded EXTINF durations can put the first frame before the append window
-    // when playback started mid-stream. Use the first fragment's own timestamp.
-    if (
-      !continuesSegment &&
-      accurateTimeOffset &&
-      timeOffset === 0 &&
-      initPTS
-    ) {
-      const initTime = initPTS.baseTime / initPTS.timescale;
-      const presentationTime =
-        (baseOffsetSamples.ptsMin ?? baseOffsetSamples.start) / timescale;
-      if (decodeTime < initTime && presentationTime < initTime) {
-        initPTS = null;
-      }
-    }
+    // The append window starts at presentation time zero. B-frames can have
+    // negative decode timestamps while remaining inside the window.
+    const presentationTime =
+      (baseOffsetSamples.ptsMin ?? baseOffsetSamples.start) / timescale;
+    const startsBeforeWindow =
+      !!initPTS && presentationTime < initPTS.baseTime / initPTS.timescale;
 
     if (
       !continuesSegment &&
       (accurateTimeOffset || !initPTS) &&
       (isInvalidInitPts(initPTS, decodeTime, timeOffset, duration) ||
+        startsBeforeWindow ||
         timescale !== initPTS.timescale)
     ) {
       let detectedDrift = false;
@@ -472,7 +463,10 @@ class PassThroughRemuxer extends Logger implements Remuxer {
       if (initPTS) {
         const driftEstimate =
           timeOffset !== 0 ? decodeTime / timeOffset : 1 + decodeTime / 1;
-        detectedDrift = decodeTime >= 0 && Math.abs(1 - driftEstimate) < 0.001;
+        detectedDrift =
+          !startsBeforeWindow &&
+          decodeTime >= 0 &&
+          Math.abs(1 - driftEstimate) < 0.001;
         this.log(
           `${trackType} timestamps in track ${trackId} at playlist time: ${accurateTimeOffset ? '' : '~'}${timeOffset} maps to ${decodeTime} with initPTS: ${initPTS.baseTime / initPTS.timescale} (${
             baseTime / timescale - initPTS.baseTime / initPTS.timescale
