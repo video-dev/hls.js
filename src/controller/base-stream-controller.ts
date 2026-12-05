@@ -431,7 +431,8 @@ export default class BaseStreamController
         if (beforeFragment || pastFragment) {
           // Only abort an active fragment load if the seek is past the fragment or the fragment isn't nearly downloaded
           if (
-            fragCurrent.loader &&
+            (fragCurrent.loader ||
+              fragCurrent.type === PlaylistLevelType.SUBTITLE) &&
             (pastFragment || !this.isFragmentNearlyDownloaded(fragCurrent))
           ) {
             this.log(
@@ -1882,8 +1883,9 @@ export default class BaseStreamController
           }
         }
       }
-    } else {
-      // Find a new start fragment when fragPrevious is null
+    }
+    if (!frag) {
+      // Find a new start fragment when fragPrevious is null or yields no result
       const liveStart = this.hls.liveSyncPosition;
       if (liveStart !== null) {
         frag = this.getFragmentAtPosition(

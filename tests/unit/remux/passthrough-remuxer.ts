@@ -492,6 +492,137 @@ describe('passthrough-remuxer', function () {
       expect(next.video!.startPTS).to.equal(6);
     });
   });
+
+  describe('firstKeyFramePTS with mismatched audio and video timescales', function () {
+    const AUDIO_TIMESCALE = 8000;
+    const VIDEO_TIMESCALE = 90000;
+
+    function remuxMuxedSegment(
+      data: Uint8Array<ArrayBuffer>,
+      sn: number,
+      timeOffset: number,
+      duration: number,
+    ) {
+      return remuxer.remux(
+        audioTrack(),
+        passthroughTrack(data),
+        metadataTrack(),
+        userdataTrack(),
+        timeOffset,
+        true,
+        true,
+        PlaylistLevelType.MAIN,
+        new ChunkMetadata(0, sn, 1, data.byteLength, -1, false, duration),
+      );
+    }
+
+    beforeEach(function () {
+      const initSegment = MP4.initSegment([
+        videoInitTrack(),
+        audioInitTrack(AUDIO_TIMESCALE),
+      ] as any);
+      remuxer.resetInitSegment(initSegment, 'mp4a.40.2', 'avc1.42001e', null);
+    });
+
+    it('uses video timescale when audio starts before video and anchors initPTS', function () {
+      // Audio starts at 0 s (8 kHz) while video starts at 0.1 s (90 kHz),
+      // so initPTS is anchored on the audio track (timescale 8000, baseTime 0).
+      const initialSegment = muxedMp4Fragment(
+        [sample(4 * VIDEO_TIMESCALE - 9000, 24, 0)],
+        [16, 16, 16, 16],
+        false,
+        Math.round(0.1 * VIDEO_TIMESCALE),
+        0,
+        AUDIO_TIMESCALE,
+      );
+      const initialResult = remuxMuxedSegment(initialSegment, 0, 0, 4);
+      expect(initialResult.initSegment!.timescale).to.equal(AUDIO_TIMESCALE);
+      expect(initialResult.initSegment!.trackId).to.equal(2);
+      expect(initialResult.initSegment!.initPTS).to.equal(0);
+
+      // Simulate seeking outside the buffer to a segment whose first keyframe
+      // is after leading non-sync frames (at 20.1 s).
+      remuxer.resetNextTimestamp();
+      const seekSegment = muxedMp4Fragment(
+        [
+          sample(4 * VIDEO_TIMESCALE, 24, 0, 1),
+          sample(4 * VIDEO_TIMESCALE, 24, 0, 0),
+        ],
+        [16, 16, 16, 16, 16, 16, 16, 16],
+        false,
+        Math.round(16.1 * VIDEO_TIMESCALE),
+        16 * AUDIO_TIMESCALE,
+        AUDIO_TIMESCALE,
+      );
+      const seekResult = remuxMuxedSegment(seekSegment, 2, 16, 8);
+
+      expect(seekResult.video, 'video track').to.exist;
+      expect(seekResult.video!.dropped).to.equal(1);
+      expect(seekResult.video!.independent).to.equal(true);
+      expect(seekResult.video!.firstKeyFrame).to.equal(1);
+      expect(seekResult.video!.firstKeyFramePTS).to.be.closeTo(20.1, 1e-6);
+    });
+
+    it('converts both keyFrameStart and non-zero initPTS.baseTime using their own timescales', function () {
+      // Media timestamps are offset by +10 s relative to playlist time:
+      // audio starts at 10 s (baseTime = 80000 at 8 kHz), video at 10.1 s.
+      const mediaOffsetSeconds = 10;
+      const initialSegment = muxedMp4Fragment(
+        [sample(4 * VIDEO_TIMESCALE - 9000, 24, 0)],
+        [16, 16, 16, 16],
+        false,
+        Math.round((mediaOffsetSeconds + 0.1) * VIDEO_TIMESCALE),
+        mediaOffsetSeconds * AUDIO_TIMESCALE,
+        AUDIO_TIMESCALE,
+      );
+      const initialResult = remuxMuxedSegment(initialSegment, 0, 0, 4);
+      expect(initialResult.initSegment!.timescale).to.equal(AUDIO_TIMESCALE);
+      expect(initialResult.initSegment!.initPTS).to.equal(
+        mediaOffsetSeconds * AUDIO_TIMESCALE,
+      );
+
+      remuxer.resetNextTimestamp();
+      const seekSegment = muxedMp4Fragment(
+        [
+          sample(4 * VIDEO_TIMESCALE, 24, 0, 1),
+          sample(4 * VIDEO_TIMESCALE, 24, 0, 0),
+        ],
+        [16, 16, 16, 16, 16, 16, 16, 16],
+        false,
+        Math.round((mediaOffsetSeconds + 16.1) * VIDEO_TIMESCALE),
+        (mediaOffsetSeconds + 16) * AUDIO_TIMESCALE,
+        AUDIO_TIMESCALE,
+      );
+      const seekResult = remuxMuxedSegment(seekSegment, 2, 16, 8);
+
+      expect(seekResult.video, 'video track').to.exist;
+      expect(seekResult.video!.dropped).to.equal(1);
+      expect(seekResult.video!.independent).to.equal(true);
+      expect(seekResult.video!.firstKeyFramePTS).to.be.closeTo(20.1, 1e-6);
+    });
+
+    it('computes firstKeyFramePTS when keyFrameStart is zero and initPTS.baseTime is non-zero', function () {
+      // Media timestamps start at 0 s while playlist time starts at 10 s,
+      // so initPTS.baseTime = -10 * 8000 = -80000 in audio timescale.
+      const segment = muxedMp4Fragment(
+        [sample(4 * VIDEO_TIMESCALE, 24, 0, 0)],
+        [16, 16, 16, 16],
+        false,
+        0,
+        0,
+        AUDIO_TIMESCALE,
+      );
+      remuxer.resetTimeStamp({
+        baseTime: -10 * AUDIO_TIMESCALE,
+        timescale: AUDIO_TIMESCALE,
+        trackId: 2,
+      });
+      const result = remuxMuxedSegment(segment, 0, 10, 4);
+
+      expect(result.video, 'video track').to.exist;
+      expect(result.video!.firstKeyFramePTS).to.be.closeTo(10, 1e-6);
+    });
+  });
 });
 
 function markVideoInitSegmentEncrypted(
@@ -555,16 +686,16 @@ function videoInitTrack(): any {
   };
 }
 
-function audioInitTrack(): any {
+function audioInitTrack(timescale = 48000): any {
   return {
     codec: 'mp4a.40.2',
     segmentCodec: 'aac',
     channelCount: 2,
-    samplerate: 48000,
+    samplerate: timescale,
     config: [0x11, 0x90],
     duration: 4,
     id: 2,
-    timescale: 48000,
+    timescale,
     type: 'audio',
   };
 }
@@ -575,10 +706,13 @@ function muxedMp4Fragment(
   videoSamples: TrackFragmentSample[],
   audioSampleSizes: number[],
   audioFirst = false,
+  videoBaseDecodeTime = 0,
+  audioBaseDecodeTime = 0,
+  audioSampleDuration = 1024,
 ): Uint8Array<ArrayBuffer> {
   const videoBytes = videoSamples.reduce((total, s) => total + s.size, 0);
   const audioBytes = audioSampleSizes.reduce((total, s) => total + s, 0);
-  const videoMoof = MP4.moof(0, 0, {
+  const videoMoof = MP4.moof(0, videoBaseDecodeTime, {
     type: 'video',
     id: 1,
     samples: videoSamples,
@@ -588,11 +722,12 @@ function muxedMp4Fragment(
   tfhd.set([0x00, 0x02, 0x00, 0x00]); // version 0, default-base-is-moof
   writeUint32(tfhd, 4, 2); // track_ID
   const tfdt = new Uint8Array(8);
+  writeUint32(tfdt, 4, audioBaseDecodeTime);
   const audioTrun = new Uint8Array(12 + audioSampleSizes.length * 8);
   audioTrun.set([0x00, 0x00, 0x03, 0x01]); // data-offset + duration + size
   writeUint32(audioTrun, 4, audioSampleSizes.length);
   audioSampleSizes.forEach((size, i) => {
-    writeUint32(audioTrun, 12 + i * 8, 1024);
+    writeUint32(audioTrun, 12 + i * 8, audioSampleDuration);
     writeUint32(audioTrun, 12 + i * 8 + 4, size);
   });
   const audioTraf = MP4.box(
@@ -668,17 +803,18 @@ function sample(
   duration: number,
   size: number,
   cts: number,
+  isNonSync: 0 | 1 = 0,
 ): TrackFragmentSample {
   return {
     cts,
     duration,
     flags: {
       degradPrio: 0,
-      dependsOn: 2,
+      dependsOn: isNonSync ? 1 : 2,
       hasRedundancy: 0,
       isDependedOn: 0,
       isLeading: 0,
-      isNonSync: 0,
+      isNonSync,
       paddingValue: 0,
     },
     size,
