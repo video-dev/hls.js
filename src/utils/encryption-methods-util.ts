@@ -6,6 +6,14 @@ export function isFullSegmentEncryption(method: string): boolean {
   );
 }
 
+// Software AES only decrypts AES-128 (CBC with a 16-byte key), and can decrypt a segment in chunks as it loads
+export function canDecryptInSoftware(
+  method: string,
+  enableSoftwareAES: boolean,
+): boolean {
+  return enableSoftwareAES && method === 'AES-128';
+}
+
 export function getAesModeFromFullSegmentMethod(
   method: string,
 ): DecrypterAesMode {

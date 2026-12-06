@@ -9,6 +9,7 @@ import { Events } from '../events';
 import MP4Remuxer from '../remux/mp4-remuxer';
 import PassThroughRemuxer from '../remux/passthrough-remuxer';
 import {
+  canDecryptInSoftware,
   getAesModeFromFullSegmentMethod,
   isFullSegmentEncryption,
 } from '../utils/encryption-methods-util';
@@ -122,8 +123,26 @@ export default class Transmuxer {
 
     const keyData = getEncryptionType(uintData, decryptdata);
     if (keyData && isFullSegmentEncryption(keyData.method)) {
-      const decrypter = this.getDecrypter(chunkMeta.id === 1);
+      const decrypter = this.getDecrypter(
+        chunkMeta.id === 1,
+        this.config.progressive &&
+          canDecryptInSoftware(keyData.method, this.config.enableSoftwareAES),
+      );
       const aesMode = getAesModeFromFullSegmentMethod(keyData.method);
+      if (decrypter.isSync()) {
+        // Each chunk continues from the one before, flush() finishes the segment
+        const decryptedData = decrypter.softwareDecrypt(
+          uintData,
+          keyData.key.buffer,
+          keyData.iv.buffer,
+          aesMode,
+        );
+        if (!decryptedData) {
+          stats.executeEnd = now();
+          return emptyResult(chunkMeta);
+        }
+        return this.push(decryptedData, null, chunkMeta);
+      }
       this.asyncResult = true;
       this.decryptionPromise = decrypter
         .decrypt(
@@ -132,14 +151,11 @@ export default class Transmuxer {
           keyData.iv.buffer,
           aesMode,
           chunkMeta.decryptRange,
-          this.config.progressive,
         )
         .then((decryptedData) => {
           // Calling push here is important; if flush() is called while this is still resolving, this ensures that
           // the decrypted data has been transmuxed
-          const result = decryptedData.byteLength
-            ? this.push(decryptedData, null, chunkMeta)
-            : emptyResult(chunkMeta);
+          const result = this.push(decryptedData, null, chunkMeta);
           this.decryptionPromise = null;
           return result;
         });
@@ -510,10 +526,10 @@ export default class Transmuxer {
     return !this.demuxer || !this.remuxer || discontinuity || trackSwitch;
   }
 
-  private getDecrypter(forceReset: boolean): Decrypter {
+  private getDecrypter(forceReset: boolean, useSoftware: boolean): Decrypter {
     let decrypter = this.decrypter;
-    if (!decrypter) {
-      decrypter = this.decrypter = new Decrypter(this.config);
+    if (decrypter?.isSync() !== useSoftware) {
+      decrypter = this.decrypter = new Decrypter(this.config, useSoftware);
     } else if (forceReset) {
       decrypter.reset();
     }

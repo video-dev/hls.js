@@ -104,15 +104,10 @@ describe('Decrypter', function () {
       const size = sizes[i % sizes.length];
       const chunk = encrypted.slice(start, start + size);
       start += size;
-      const result = await decrypter.decrypt(
-        chunk,
-        key.buffer,
-        iv.buffer,
-        0,
-        undefined,
-        true,
-      );
-      out.push(new Uint8Array(result));
+      const result = decrypter.softwareDecrypt(chunk, key.buffer, iv.buffer, 0);
+      if (result) {
+        out.push(new Uint8Array(result));
+      }
     }
     out.push(decrypter.flush());
 
