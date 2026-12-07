@@ -36,11 +36,11 @@ export default class BufferOperationQueue {
     }
   }
 
-  public appendBlocker(type: SourceBufferName): Promise<void> {
+  public appendBlocker(type: SourceBufferName): Promise<BufferOperation> {
     return new Promise((resolve) => {
       const operation: BufferOperation = {
         label: 'async-blocker',
-        execute: resolve,
+        execute: () => resolve(operation),
         onStart: () => {},
         onComplete: () => {},
         onError: () => {},

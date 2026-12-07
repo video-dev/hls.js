@@ -133,6 +133,57 @@ describe('BufferController with attached media', function () {
     hls.destroy();
   });
 
+  [false, true].forEach((throws) => {
+    it(`keeps another blocker group paused when an audio-only callback ${throws ? 'throws' : 'completes'}`, async function () {
+      const video = getSourceBufferTrack(bufferController, 'video')!
+        .buffer as unknown as MockSourceBuffer;
+      const blockBuffers = (bufferController as any).blockBuffers.bind(
+        bufferController,
+      ) as (callback: () => void, names?: SourceBufferName[]) => Promise<void>;
+      const operation = (
+        label: string,
+        execute: () => void,
+      ): BufferOperation => ({
+        label,
+        execute,
+        onStart: () => {},
+        onComplete: () => {},
+        onError: () => {},
+      });
+      operationQueue.append(
+        operation('audio-append', () => {}),
+        'audio',
+      );
+      const callbackError = new Error('callback failed');
+      const first = blockBuffers(() => {
+        if (throws) {
+          throw callbackError;
+        }
+      }, ['audio']).then(
+        () => null,
+        (error) => error,
+      );
+      const combinedStates: boolean[] = [];
+      const combined = blockBuffers(() => {
+        combinedStates.push(video.updating);
+      });
+      const appendVideo = sandbox.spy(() => {
+        video.updating = true;
+      });
+      operationQueue.append(operation('video-append', appendVideo), 'video');
+      expect(appendVideo).not.to.have.been.called;
+      expect(combinedStates).to.deep.equal([]);
+
+      operationQueue.shiftAndExecuteNext('audio');
+      const error = await first;
+
+      expect(error).to.equal(throws ? callbackError : null);
+      expect(combinedStates).to.deep.equal([false]);
+      await combined;
+      expect(appendVideo).to.have.been.calledOnce;
+    });
+  });
+
   it('cycles the SourceBuffer operation queue on updateend', function () {
     const currentOnComplete = sandbox.spy();
     const currentOperation: BufferOperation = {
