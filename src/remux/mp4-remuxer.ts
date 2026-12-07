@@ -76,6 +76,7 @@ export default class MP4Remuxer extends Logger implements Remuxer {
   private _initPTS: TimestampOffset | null = null;
   private _initDTS: TimestampOffset | null = null;
   private nextVideoTs: number | null = null;
+  private lastVideoTs: number | null = null;
   private nextAudioTs: number | null = null;
   private videoSampleDuration: number | null = null;
   private isAudioContiguous: boolean = false;
@@ -126,6 +127,7 @@ export default class MP4Remuxer extends Logger implements Remuxer {
     this.log('reset next timestamp');
     this.isVideoContiguous = false;
     this.isAudioContiguous = false;
+    this.lastVideoTs = null;
   }
 
   resetInitSegment() {
@@ -630,10 +632,18 @@ export default class MP4Remuxer extends Logger implements Remuxer {
             )}`,
           );
         }
+        const prevLastPts =
+          this.lastVideoTs !== null ? this.lastVideoTs + initTime : null;
+        const isEstimatedEndOvershoot =
+          foundOverlap &&
+          prevLastPts !== null &&
+          firstDTS > prevLastPts &&
+          -delta > Math.max(averageSampleDuration, timeScale * 0.5);
         if (
-          !foundOverlap ||
-          nextVideoPts >= inputSamples[0].pts ||
-          userAgentChromeVersion()
+          !isEstimatedEndOvershoot &&
+          (!foundOverlap ||
+            nextVideoPts >= inputSamples[0].pts ||
+            userAgentChromeVersion())
         ) {
           firstDTS = nextVideoPts;
           const firstPTS = inputSamples[0].pts - delta;
@@ -799,6 +809,26 @@ export default class MP4Remuxer extends Logger implements Remuxer {
         } else {
           mp4SampleDuration = lastFrameDuration;
         }
+        if (!stretchedLastFrame) {
+          // On VFR streams, lastFrameDuration can greatly exceed the remaining
+          // segment duration and push nextVideoTs past the next segment's start.
+          const deltaToEnd =
+            audioTrackLength > 0 && this.nextAudioTs !== null
+              ? this.nextAudioTs + initTime - VideoSample.pts
+              : chunkMeta.duration > 0
+                ? firstDTS + chunkMeta.duration * timeScale - VideoSample.dts
+                : 0;
+          const overshootTolerance = Math.min(
+            averageSampleDuration,
+            timeScale * 0.05,
+          );
+          if (
+            deltaToEnd > 0 &&
+            lastFrameDuration - deltaToEnd > overshootTolerance
+          ) {
+            mp4SampleDuration = Math.round(deltaToEnd);
+          }
+        }
       }
       let compositionTimeOffset = Math.round(VideoSample.pts - VideoSample.dts);
       minDtsDelta = Math.min(minDtsDelta, mp4SampleDuration);
@@ -875,6 +905,7 @@ export default class MP4Remuxer extends Logger implements Remuxer {
         ? averageSampleDuration
         : mp4SampleDuration;
     const endDTS = lastDTS + mp4SampleDuration;
+    this.lastVideoTs = lastDTS - initTime;
     this.nextVideoTs = nextVideoTs = endDTS - initTime;
     this.videoSampleDuration = mp4SampleDuration;
     this.isVideoContiguous = true;
