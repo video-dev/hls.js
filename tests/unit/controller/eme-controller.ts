@@ -119,7 +119,7 @@ class MediaKeySessionMock extends EventEmitter implements MediaKeySession {
     return true;
   }
   close() {
-    this._resolveClose('release-acknoledged' as MediaKeySessionClosedReason);
+    this._resolveClose('closed-by-application' as MediaKeySessionClosedReason);
     return this.closed.then(() => {});
   }
   generateRequest() {
@@ -701,7 +701,7 @@ describe('EMEController', function () {
       });
   });
 
-  it('should remove media property  when media is detached', function () {
+  it('should remove media property when media is detached', function () {
     const reqMediaKsAccessSpy = sinon.spy(function () {
       return Promise.resolve({
         // Media-keys mock
@@ -806,7 +806,7 @@ describe('EMEController', function () {
     });
   });
 
-  it('should remove all media key sessions and remove all media key sessions when call destroy with persistent-license session type', function () {
+  it('should close and remove all media key sessions when call destroy with persistent-license session type', function () {
     const reqMediaKsAccessSpy = sinon.spy(function () {
       return Promise.resolve({
         // Media-keys mock
@@ -851,6 +851,64 @@ describe('EMEController', function () {
       initialized: false,
     };
     const keySessionCloseSpy = sinon.spy(keySession, 'close');
+
+    emeController.mediaKeySessions = [mockMediaKeySessionContext];
+    emeController.destroy();
+
+    expect(EMEController.CDMCleanupPromise).to.be.a('Promise');
+    if (!EMEController.CDMCleanupPromise) {
+      return;
+    }
+    return EMEController.CDMCleanupPromise.then(() => {
+      expect(keySessionCloseSpy).callCount(1);
+      expect(emeController.mediaKeySessions.length).to.equal(0);
+    });
+  });
+
+  it('should close and remove all media key sessions when call destroy and MediaKeySession.closed does not resolve', function () {
+    const reqMediaKsAccessSpy = sinon.spy(function () {
+      return Promise.resolve({
+        // Media-keys mock
+        keySystem: 'com.apple.fps',
+        createMediaKeys: sinon.spy(() =>
+          Promise.resolve({
+            setServerCertificate: () => Promise.resolve(),
+            createSession: () => ({
+              addEventListener: () => {},
+              removeEventListener: () => {},
+              generateRequest: () => Promise.resolve(),
+              remove: () => Promise.resolve(),
+              update: () => Promise.resolve(),
+              keyStatuses: new Map(),
+            }),
+          }),
+        ),
+      });
+    });
+
+    setupEach({
+      emeEnabled: true,
+      requestMediaKeySystemAccessFunc: reqMediaKsAccessSpy,
+    });
+
+    emeController.onMediaAttached(Events.MEDIA_ATTACHED, {
+      media: media as any as HTMLMediaElement,
+    });
+
+    const keySession = new MediaKeySessionMock();
+    const levelKey = getParsedLevelKey();
+    const mockMediaKeySessionContext: MediaKeySessionContext = {
+      keySystem: KeySystems.FAIRPLAY,
+      mediaKeys: new MediaKeysMock(),
+      mediaKeysSession: keySession,
+      keyRequests: {},
+      keyStatuses: {},
+      createdFor: { levelKey, reason: 'playlist-key' },
+      initialized: false,
+    };
+    // MediaKeySessionMock.close is stubbed so that MediaKeySessionMock.closed is never resolved
+    const keySessionCloseSpy = sinon.stub(keySession, 'close');
+    keySessionCloseSpy.returns(Promise.resolve());
 
     emeController.mediaKeySessions = [mockMediaKeySessionContext];
     emeController.destroy();

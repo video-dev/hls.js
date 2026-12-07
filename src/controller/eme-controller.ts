@@ -1913,33 +1913,28 @@ class EMEController extends Logger implements ComponentAPI {
             mediaKeysSession.remove().then(resolve).catch(reject);
           })
         : Promise.resolve();
-      return (
-        removePromise
-          .catch((error) => {
-            this.log(`Could not remove session: ${error}`);
-            if (!this.hls) return;
-            this.hls.trigger(Events.ERROR, {
-              type: ErrorTypes.OTHER_ERROR,
-              details: ErrorDetails.KEY_SYSTEM_DESTROY_REMOVE_SESSION_ERROR,
-              fatal: false,
-              error: new Error(`Could not remove session: ${error}`),
-            });
-          })
-          .then(() => mediaKeysSession.close())
-          .then(() => mediaKeysSession.closed)
-          // .then((reason: MediaKeySessionClosedReason) => {
-          // "closed-by-application" | "hardware-context-reset" | "internal-error" | "release-acknowledged" | "resource-evicted";
-          .catch((error) => {
-            this.log(`Could not close session: ${error}`);
-            if (!this.hls) return;
-            this.hls.trigger(Events.ERROR, {
-              type: ErrorTypes.OTHER_ERROR,
-              details: ErrorDetails.KEY_SYSTEM_DESTROY_CLOSE_SESSION_ERROR,
-              fatal: false,
-              error: new Error(`Could not close session: ${error}`),
-            });
-          })
-      );
+      return removePromise
+        .catch((error) => {
+          this.log(`Could not remove session: ${error}`);
+          if (!this.hls) return;
+          this.hls.trigger(Events.ERROR, {
+            type: ErrorTypes.OTHER_ERROR,
+            details: ErrorDetails.KEY_SYSTEM_DESTROY_REMOVE_SESSION_ERROR,
+            fatal: false,
+            error: new Error(`Could not remove session: ${error}`),
+          });
+        })
+        .then(() => mediaKeysSession.close())
+        .catch((error) => {
+          this.log(`Could not close session: ${error}`);
+          if (!this.hls) return;
+          this.hls.trigger(Events.ERROR, {
+            type: ErrorTypes.OTHER_ERROR,
+            details: ErrorDetails.KEY_SYSTEM_DESTROY_CLOSE_SESSION_ERROR,
+            fatal: false,
+            error: new Error(`Could not close session: ${error}`),
+          });
+        });
     }
     return Promise.resolve();
   }
