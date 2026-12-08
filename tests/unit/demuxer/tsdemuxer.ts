@@ -457,9 +457,8 @@ function demuxAndFlush(
 }
 
 function demuxDirect(demuxer: TSDemuxer, chunk: Uint8Array): DemuxerResult {
-  // The VOD path: the transmuxer calls demux with flush=true and there is no
-  // separate flush() call. The pending sample then meets the recycle inside
-  // extractRemainingSamples in the SAME call.
+  // The VOD path: the transmuxer calls demux with flush=true, so the pending
+  // sample meets the recycle inside extractRemainingSamples in the same call.
   const meta = new ChunkMetadata(0, 0, 0, chunk.length, -1, false);
   return demuxer.demux(chunk, 0, meta, false, true);
 }
@@ -675,7 +674,7 @@ function scenarioSplitNal(): Uint8Array[] {
   const slice1 = concat(fakeSlice(0x41, 64), num(0, 0)); // ends with a start
   // code's zero run
   // Sizes are engineered so the flush is forced to recycle the very buffer
-  // slice1 aliases AND overwrite its aliased region: the free pool holds
+  // slice1 aliases and overwrite its aliased region: the free pool holds
   // AUD=2 / PES1=168 / PES2=219 payload bytes, and PES3 needs exactly 219,
   // so best-fit can only take PES2's buffer; slice1's view sits at offset
   // 153..219 of that buffer, fully inside the 219 bytes PES3 writes.

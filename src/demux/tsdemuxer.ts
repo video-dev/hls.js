@@ -580,10 +580,9 @@ class TSDemuxer implements Demuxer {
       textTrack,
     };
 
-    // Detach on both paths before the pass ends: with flush=true the pending
-    // units must own their bytes before extractRemainingSamples recycles the
-    // scratch pools (it parses the trailing PES into a recycled buffer before
-    // the detach that used to run at its end could copy them).
+    // Detach before the flush branch: extractRemainingSamples recycles the
+    // pools and parses the trailing PES, so the pending units must already
+    // own their bytes.
     this.detachRetainedViews();
     if (flush) {
       this.extractRemainingSamples(demuxResult, chunkMeta);
@@ -920,9 +919,8 @@ class TSDemuxer implements Demuxer {
       return;
     }
     const id3Sample = Object.assign({}, pes as Required<PES>, {
-      // The sample objects leave the demuxer through the remuxer's
-      // FRAG_PARSING_METADATA event, so they must not carry a view of a
-      // pooled buffer: copy the payload to restore per-PES ownership.
+      // Samples leave the demuxer through FRAG_PARSING_METADATA, so they
+      // must not alias a pooled buffer: copy to restore per-PES ownership.
       data: pes.data.slice(),
       type: this._videoTrack ? MetadataSchema.emsg : MetadataSchema.audioId3,
       duration: Number.POSITIVE_INFINITY,
