@@ -6,6 +6,7 @@ Deployments
 
 Below you can find the URL's to deployments for individual commits:
 
+- 2796d104 (1.7.5-0.canary.12132): https://6e2c99df.hls-js-dev.pages.dev/
 - 868657b3 (1.7.5-0.canary.12131): https://a87e23ff.hls-js-dev.pages.dev/
 - 8a09c0ae (1.7.5-0.canary.12130): https://7dbf06a6.hls-js-dev.pages.dev/
 - 0121a859 (1.7.5-0.canary.12129): https://5b8c33ae.hls-js-dev.pages.dev/
