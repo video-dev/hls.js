@@ -1680,6 +1680,49 @@ describe('BufferController with attached media', function () {
       (bufferController as any)._onMediaSourceOpen();
       expect(mockMediaSource.duration, 'mediaSource.duration').to.equal(10);
     });
+
+    it('sets media duration before the first SourceBuffer append when SourceBuffers are created before sourceopen is handled', function () {
+      (bufferController as any).resetBuffer('audio');
+      (bufferController as any).resetBuffer('video');
+      hls.trigger(Events.MANIFEST_PARSED, { altAudio: true } as any);
+      mockMediaSource.readyState = 'closed';
+      hls.trigger(Events.LEVEL_UPDATED, data);
+      // readyState is 'open' before the 'sourceopen' event is dispatched
+      mockMediaSource.readyState = 'open';
+      let msDuration = mockMediaSource.duration;
+      const setDuration = sandbox.spy((value: number) => {
+        msDuration = value;
+      });
+      sandbox
+        .stub(mockMediaSource, 'duration')
+        .get(() => msDuration)
+        .set(setDuration);
+
+      hls.trigger(Events.BUFFER_CODECS, {
+        video: { id: 'main', container: 'video/mp4' },
+      });
+      const initSegment = new Fragment(PlaylistLevelType.MAIN, '');
+      initSegment.sn = 'initSegment';
+      hls.trigger(Events.BUFFER_APPENDING, {
+        parent: PlaylistLevelType.MAIN,
+        type: 'video',
+        data: new Uint8Array(),
+        frag: initSegment,
+        part: null,
+        chunkMeta: new ChunkMetadata(0, 0, 0, 0),
+      });
+      expect(setDuration).to.not.have.been.called;
+      hls.trigger(Events.BUFFER_CODECS, {
+        audio: { id: 'audio', container: 'audio/mp4' },
+      });
+
+      const videoSb = getSourceBufferTrack(bufferController, 'video')
+        ?.buffer as unknown as MockSourceBuffer;
+      expect(videoSb.appendBuffer).to.have.been.calledOnce;
+      expect(setDuration).to.have.been.calledOnceWith(10);
+      expect(setDuration).to.have.been.calledBefore(videoSb.appendBuffer);
+      expect(mockMediaSource.duration, 'mediaSource.duration').to.equal(10);
+    });
   });
 
   describe('onBufferEos', function () {
@@ -1695,6 +1738,87 @@ describe('BufferController with attached media', function () {
         }
         expect(track.ended, 'SourceBufferTrack.ended').to.be.true;
       });
+    });
+  });
+
+  describe('blockBuffers', function () {
+    let blockBuffers: (
+      onUnblocked: () => void,
+      bufferNames?: SourceBufferName[],
+    ) => Promise<void>;
+    const operation = (
+      label: string,
+      execute: () => void,
+    ): BufferOperation => ({
+      label,
+      execute,
+      onStart: () => {},
+      onComplete: () => {},
+      onError: () => {},
+    });
+
+    beforeEach(function () {
+      blockBuffers = (bufferController as any).blockBuffers.bind(
+        bufferController,
+      );
+    });
+
+    it('holds each SourceBuffer queue until the callback of the group that blocked it has run', function () {
+      const audioSb = getSourceBufferTrack(bufferController, 'audio')
+        ?.buffer as unknown as MockSourceBuffer;
+      const videoSb = getSourceBufferTrack(bufferController, 'video')
+        ?.buffer as unknown as MockSourceBuffer;
+      const calls: string[] = [];
+      operationQueue.append(
+        operation('audio-append', () => {}),
+        'audio',
+      );
+      const audioOnly = blockBuffers(() => {
+        calls.push('audio callback');
+      }, ['audio']);
+      const audioAndVideo = blockBuffers(() => {
+        calls.push(
+          `audio+video callback (video updating: ${videoSb.updating})`,
+        );
+      });
+      operationQueue.append(
+        operation('video-append', () => {
+          videoSb.updating = true;
+          calls.push('video-append');
+        }),
+        'video',
+      );
+      expect(calls).to.deep.equal([]);
+
+      audioSb.dispatchEvent(new Event('updateend'));
+
+      return Promise.all([audioOnly, audioAndVideo]).then(() => {
+        expect(calls).to.deep.equal([
+          'audio callback',
+          'audio+video callback (video updating: false)',
+          'video-append',
+        ]);
+      });
+    });
+
+    it('releases blocked SourceBuffer queues when the callback throws', function () {
+      const callbackError = new Error('callback error');
+      const blocked = blockBuffers(() => {
+        throw callbackError;
+      }, ['audio']);
+      const audioAppend = sandbox.spy();
+      operationQueue.append(operation('audio-append', audioAppend), 'audio');
+      expect(audioAppend).to.not.have.been.called;
+
+      return blocked.then(
+        () => {
+          throw new Error('Expected blockBuffers to reject');
+        },
+        (error) => {
+          expect(error).to.equal(callbackError);
+          expect(audioAppend).to.have.been.calledOnce;
+        },
+      );
     });
   });
 

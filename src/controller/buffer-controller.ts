@@ -179,6 +179,8 @@ export default class BufferController extends Logger implements ComponentAPI {
     this._onStartStreaming = this._onEndStreaming = null;
     // @ts-ignore
     this._onMediaEmptied = this._onMediaError = null;
+    // @ts-ignore
+    this.updateDurationSync = null;
   }
 
   private registerListeners() {
@@ -1240,7 +1242,6 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
 
     this.blockBuffers(onUnblocked, buffersAppendedTo).catch((error) => {
       this.warn(`Fragment buffered callback ${error.message}`);
-      this.stepOperationQueue(this.sourceBufferTypes);
     });
   }
 
@@ -1381,14 +1382,16 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     this.updateDuration();
   }
 
+  private updateDurationSync = () => {
+    const durationAndRange = this.getDurationAndRange();
+    if (!durationAndRange) {
+      return;
+    }
+    this.updateMediaSource(durationAndRange);
+  };
+
   private updateDuration() {
-    this.blockUntilOpen(() => {
-      const durationAndRange = this.getDurationAndRange();
-      if (!durationAndRange) {
-        return;
-      }
-      this.updateMediaSource(durationAndRange);
-    });
+    this.blockUntilOpen(this.updateDurationSync);
   }
 
   private onError(event: Events.ERROR, data: ErrorData) {
@@ -1912,6 +1915,11 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
         this.trackSourceBuffer(type, track);
       }
     }
+    try {
+      this.updateDurationSync();
+    } catch (err) {
+      this.warn(`Update duration sync`, err);
+    }
     this.bufferCreated();
   }
 
@@ -2314,7 +2322,6 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     if (this.isUpdating() || this.isQueued()) {
       this.blockBuffers(callback).catch((error) => {
         this.warn(`SourceBuffer blocked callback ${error}`);
-        this.stepOperationQueue(this.sourceBufferTypes);
       });
     } else {
       try {
@@ -2368,16 +2375,22 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     const audioAlreadyBlocked =
       bufferNames.length === 2 && this.isAudioBlocking();
     // logger.debug(`[buffer-controller]: Blocking ${buffers} SourceBuffer`);
-    const blockingOperations = audioAlreadyBlocked
-      ? [this.appendBlocker('video')]
-      : bufferNames.map((type) => this.appendBlocker(type));
+    const blockedNames: SourceBufferName[] = audioAlreadyBlocked
+      ? ['video']
+      : bufferNames;
+    const blockingOperations = blockedNames.map((type) =>
+      this.appendBlocker(type),
+    );
     return Promise.all(blockingOperations).then((result) => {
       if (operationQueue !== this.operationQueue) {
         return;
       }
       // logger.debug(`[buffer-controller]: Blocking operation resolved; unblocking ${buffers} SourceBuffer`);
-      onUnblocked();
-      this.stepOperationQueue(this.sourceBufferTypes);
+      try {
+        onUnblocked();
+      } finally {
+        this.stepOperationQueue(blockedNames);
+      }
     });
   }
 
