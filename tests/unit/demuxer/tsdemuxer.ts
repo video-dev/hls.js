@@ -1063,9 +1063,13 @@ describe('TSDemuxer PES scratch pool', function () {
       demuxAndFlush(demuxer, [chunk1]);
       expect(videoTrack(demuxer).samples.length).to.equal(1);
       const before = Array.from(videoTrack(demuxer).samples[0].units[0].data);
+      const pooledBuffers = poolArrayBuffers(demuxer).length;
+      expect(pooledBuffers).to.equal(1);
 
       // A second pass with the previous samples still live (the remuxer has
-      // not cleared them) must not recycle the buffers backing them.
+      // not cleared them) must not recycle the buffers backing them, and the
+      // pool must stay untouched: with the gate closed, parsing degrades to
+      // allocate-always.
       const chunk2 = concat(
         ...pesPackets(
           256,
@@ -1079,6 +1083,7 @@ describe('TSDemuxer PES scratch pool', function () {
       expect(
         Array.from(videoTrack(demuxer).samples[0].units[0].data),
       ).to.deep.equal(before);
+      expect(poolArrayBuffers(demuxer).length).to.equal(pooledBuffers);
     });
   });
 });
