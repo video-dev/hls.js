@@ -134,7 +134,10 @@ class AvcVideoParser extends BaseVideoParser {
             track.width = config.width;
             track.height = config.height;
             track.pixelRatio = config.pixelRatio;
-            track.sps = [sps];
+            // Copy out of the PES payload: the parameter sets stay on the
+            // track until they are replaced or the track is reset, while
+            // the PES buffer they were parsed from is transient.
+            track.sps = [sps.slice()];
             const codecarray = sps.subarray(1, 4);
             let codecstring = 'avc1.';
             for (let i = 0; i < 3; i++) {
@@ -153,7 +156,8 @@ class AvcVideoParser extends BaseVideoParser {
         case 8:
           push = true;
 
-          track.pps = [unit.data];
+          // Same reasoning as SPS above.
+          track.pps = [unit.data.slice()];
 
           break;
         // AUD
