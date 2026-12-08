@@ -71,8 +71,8 @@ abstract class BaseVideoParser {
   }
 
   /**
-   * Copies pending sample unit data so views retained across demux passes
-   * never reference a reusable PES scratch buffer.
+   * Copies the pending sample's units so they no longer alias a reusable
+   * PES scratch buffer.
    */
   public detachPendingSample(): void {
     const sample = this.VideoSample;

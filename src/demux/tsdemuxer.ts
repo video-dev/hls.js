@@ -56,12 +56,11 @@ export type PesScratch = {
   reusable: boolean;
 };
 
-// Bounds retained memory per track: at most one pass worth of PES buffers
-// (LL-HLS parts produce well under this many PES per track per pass).
+// At most one pass worth of PES buffers per track; LL-HLS parts stay
+// well under this.
 const MAX_PES_POOL_SIZE = 128;
-// Byte budget on top of the count cap: guards against very large PES
-// payloads (e.g. 4K streams), where a count-only cap could retain hundreds
-// of megabytes.
+// Byte cap on top: huge PES payloads (e.g. 4K) could otherwise keep
+// hundreds of megabytes pooled.
 const MAX_PES_POOL_BYTES = 4 * 1024 * 1024;
 
 export type ParsedVideoSample = ParsedTimestamp &
@@ -252,11 +251,11 @@ class TSDemuxer implements Demuxer {
   }
 
   /**
-   * Gates reuse of PES scratch buffers for a track. Buffers are recycled only
-   * once the samples referencing them have been remuxed: remuxers clear
-   * `track.samples` after consuming units, so an empty `samples` list means no
-   * live views into the pooled buffers remain (cross-pass view retention is
-   * handled by `detachRetainedViews`).
+   * Opens the pool for reuse at the start of a pass, or shuts it down while
+   * the track still holds samples. Samples view into pooled buffers until the
+   * remuxer consumes them (it clears `track.samples`), so recycling is safe
+   * only when that list is empty. Views kept across passes are handled by
+   * `detachRetainedViews`.
    */
   private openPesScratch(scratch: PesScratch, reusable: boolean) {
     if (reusable) {
@@ -289,10 +288,8 @@ class TSDemuxer implements Demuxer {
   }
 
   /**
-   * Copies data referenced by views that can outlive the current demux pass
-   * (pending video sample units, overflowing AAC frame). At most one frame is
-   * copied per pass; this makes pooled PES buffers safe to reuse on the next
-   * pass without corrupting retained data.
+   * Copies the views that can outlive the current pass (pending video sample,
+   * overflowing AAC frame) off the pooled buffers before they are recycled.
    */
   private detachRetainedViews() {
     this.videoParser?.detachPendingSample();
@@ -322,8 +319,6 @@ class TSDemuxer implements Demuxer {
     const textTrack = this._txtTrack as DemuxedUserdataTrack;
     const iframe = chunkMeta.iframe;
 
-    // PES scratch buffers can be reused once the samples that reference them
-    // have been remuxed (remuxers clear track.samples after consuming units).
     this.openPesScratch(this.videoPesScratch, videoTrack.samples.length === 0);
     this.openPesScratch(this.audioPesScratch, audioTrack.samples.length === 0);
     this.openPesScratch(this.id3PesScratch, id3Track.samples.length === 0);
@@ -617,8 +612,7 @@ class TSDemuxer implements Demuxer {
     chunkMeta: ChunkMetadata,
   ) {
     const { audioTrack, videoTrack, id3Track, textTrack } = demuxResult;
-    // Same scratch-reuse gate as demux(); this is the hot path for LL-HLS
-    // parts, where most PES parsing happens.
+    // Same gate as demux(); LL-HLS parts parse most of their PES here.
     this.openPesScratch(this.videoPesScratch, videoTrack.samples.length === 0);
     this.openPesScratch(this.audioPesScratch, audioTrack.samples.length === 0);
     this.openPesScratch(this.id3PesScratch, id3Track.samples.length === 0);
@@ -1301,9 +1295,7 @@ function parsePES(
       return null;
     }
     stream.size -= payloadStartOffset;
-    // reassemble PES packet into a pooled buffer when safe: take the smallest
-    // free buffer that fits, otherwise allocate. Buffers are recycled only
-    // once track.samples no longer references them (see openPesScratch).
+    // reassemble PES packet, reusing the smallest pooled buffer that fits
     let pesData: Uint8Array;
     if (scratch?.reusable) {
       const free = scratch.free;
