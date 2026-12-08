@@ -37,6 +37,7 @@ type AudioStreamControllerTestable = Omit<
   AudioStreamController,
   | 'hls'
   | 'levels'
+  | 'loadFragment'
   | 'mainDetails'
   | 'onAudioTrackSwitching'
   | 'onAudioTrackLoaded'
@@ -44,6 +45,11 @@ type AudioStreamControllerTestable = Omit<
 > & {
   hls: Hls;
   levels: Level[] | null;
+  loadFragment: (
+    frag: MediaFragment,
+    track: Level,
+    targetBufferTime: number,
+  ) => void;
   mainDetails: LevelDetails;
   onAudioTrackSwitching: (
     event: Events.AUDIO_TRACK_SWITCHING,
@@ -400,6 +406,28 @@ describe('AudioStreamController', function () {
         },
       );
       expect(audioStreamController.tick).to.have.been.calledOnce;
+    });
+
+    it('ignores main level details from a failed delta update', function () {
+      const lastMainDetails = getLevelLoadedData(0, 5, true).details;
+      audioStreamController.mainDetails = lastMainDetails;
+      // Delta update that could not be merged: EXT-X-SKIP placeholders remain null
+      mainLoadedData = getLevelLoadedData(1, 6, true);
+      mainLoadedData.details.skippedSegments = 1;
+      mainLoadedData.details.fragments[0] = null as unknown as MediaFragment;
+      mainLoadedData.details.deltaUpdateFailed = true;
+
+      audioStreamController.onLevelLoaded(Events.LEVEL_LOADED, mainLoadedData);
+
+      // Live audio waiting for init PTS compares main and audio playlist start times
+      const track = tracks[0];
+      track.details = getTrackLoadedData(0, 5, true).details;
+      const frag = track.details.fragments[0];
+      expect(() =>
+        audioStreamController.loadFragment(frag, track, frag.start),
+      ).to.not.throw();
+      expect(audioStreamController.state).to.equal(State.WAITING_INIT_PTS);
+      expect(audioStreamController.mainDetails).to.equal(lastMainDetails);
     });
 
     it('aligns track with main level details before emitting track updated', function () {
