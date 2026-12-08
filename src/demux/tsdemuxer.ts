@@ -580,10 +580,13 @@ class TSDemuxer implements Demuxer {
       textTrack,
     };
 
+    // Detach on both paths before the pass ends: with flush=true the pending
+    // units must own their bytes before extractRemainingSamples recycles the
+    // scratch pools (it parses the trailing PES into a recycled buffer before
+    // the detach that used to run at its end could copy them).
+    this.detachRetainedViews();
     if (flush) {
       this.extractRemainingSamples(demuxResult, chunkMeta);
-    } else {
-      this.detachRetainedViews();
     }
 
     return demuxResult;
@@ -685,8 +688,6 @@ class TSDemuxer implements Demuxer {
       // either id3Data null or PES truncated, keep it for next frag parsing
       id3Track.pesData = id3Data;
     }
-
-    this.detachRetainedViews();
   }
 
   public demuxSampleAes(
@@ -919,6 +920,10 @@ class TSDemuxer implements Demuxer {
       return;
     }
     const id3Sample = Object.assign({}, pes as Required<PES>, {
+      // The sample objects leave the demuxer through the remuxer's
+      // FRAG_PARSING_METADATA event, so they must not carry a view of a
+      // pooled buffer: copy the payload to restore per-PES ownership.
+      data: pes.data.slice(),
       type: this._videoTrack ? MetadataSchema.emsg : MetadataSchema.audioId3,
       duration: Number.POSITIVE_INFINITY,
     });
@@ -992,7 +997,9 @@ class TSDemuxer implements Demuxer {
       const klvPacket = klvData.subarray(klvStart, klvEnd);
 
       const klvSample = {
-        data: klvPacket,
+        // Copy, as with parseID3PES: KLV samples leave the demuxer through
+        // FRAG_PARSING_METADATA and must not alias a pooled buffer.
+        data: klvPacket.slice(),
         len: klvPacket.byteLength,
         pts: pts,
         dts: pes.dts ?? pts,

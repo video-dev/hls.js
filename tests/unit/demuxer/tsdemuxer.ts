@@ -116,8 +116,11 @@ const PAT_PID = 0;
 const PMT_PID = 4096;
 const VIDEO_PID = 256;
 const AUDIO_PID = 257;
+const ID3_PID = 258;
+const KLV_PID = 259;
 const PES_VIDEO_SID = 0xe0;
 const PES_AUDIO_SID = 0xc0;
+const PES_ID3_SID = 0xbd;
 const SAMPLE_PTS = 900000; // 10s @ 90kHz
 
 // ---------------------------------------------------------------------------
@@ -251,6 +254,78 @@ function pmt(cc = 0, videoType = 0x1b): Uint8Array {
   return psiPacket(PMT_PID, 0x02, p, cc);
 }
 
+function pmtWithId3(cc = 0): Uint8Array {
+  const p = num(
+    0x00,
+    0x01, // program_number 1
+    0xc1,
+    0x00,
+    0x00, // section_number / last_section_number
+    0xe1,
+    0x00, // PCR PID = 256
+    0xf0,
+    0x00, // program_info_length
+    0x0f,
+    0xe1,
+    VIDEO_PID & 0xff, // elementary stream: video PID 256
+    0xf0,
+    0x00,
+    0x15, // packetized metadata (ID3)
+    0xe1,
+    ID3_PID & 0xff,
+    0xf0,
+    0x00,
+    0x0f,
+    0xe1,
+    AUDIO_PID & 0xff, // elementary stream: AAC PID 257
+    0xf0,
+    0x00,
+  );
+  return psiPacket(PMT_PID, 0x02, p, cc);
+}
+
+function pmtWithKlv(cc = 0): Uint8Array {
+  const p = num(
+    0x00,
+    0x01, // program_number 1
+    0xc1,
+    0x00,
+    0x00, // section_number / last_section_number
+    0xe1,
+    0x00, // PCR PID = 256
+    0xf0,
+    0x00, // program_info_length
+    0x0f,
+    0xe1,
+    VIDEO_PID & 0xff, // elementary stream: video PID 256
+    0xf0,
+    0x00,
+    0x06, // stream_type 6 + descriptors: MISB KLV descriptor
+    0xe1,
+    KLV_PID & 0xff,
+    0xf0,
+    0x03, // ES_info_length
+    0x05,
+    0x01,
+    0x00, // descriptor tag 0x05, length 1 (the PMT loop skips <=2-byte info)
+    0x0f,
+    0xe1,
+    AUDIO_PID & 0xff, // elementary stream: AAC PID 257
+    0xf0,
+    0x00,
+  );
+  return psiPacket(PMT_PID, 0x02, p, cc);
+}
+
+function klvPayload(fill: number): Uint8Array {
+  // 16-byte key + short-form BER length + 4-byte value
+  return concat(
+    new Uint8Array(16).fill(0x06),
+    num(4),
+    new Uint8Array(4).fill(fill),
+  );
+}
+
 function ptsBytes(pts: number, withDts: boolean): Uint8Array {
   const p = new Uint8Array(5);
   p[0] = (withDts ? 0x30 : 0x20) | (((pts >> 30) & 0x07) << 1) | 1;
@@ -319,7 +394,10 @@ function fakeSlice(fill: number, length: number): Uint8Array {
 // Demuxer harness
 // ---------------------------------------------------------------------------
 
-function makeDemuxer(usePool = true): TSDemuxer {
+function makeDemuxer(
+  usePool = true,
+  configOverrides: Partial<HlsConfig> = {},
+): TSDemuxer {
   const observer = {
     trigger() {},
     on() {},
@@ -328,6 +406,7 @@ function makeDemuxer(usePool = true): TSDemuxer {
   };
   const config = {
     handleMpegTsVideoIntegrityErrors: 'ignore',
+    ...configOverrides,
   } as unknown as HlsConfig;
   const typeSupported = { mpeg: false, mp3: false, ac3: false };
   const logger = {
@@ -375,6 +454,14 @@ function demuxAndFlush(
     chunks.length * 10,
     new ChunkMetadata(0, chunks.length, chunks.length, 0, -1, false),
   ) as DemuxerResult;
+}
+
+function demuxDirect(demuxer: TSDemuxer, chunk: Uint8Array): DemuxerResult {
+  // The VOD path: the transmuxer calls demux with flush=true and there is no
+  // separate flush() call. The pending sample then meets the recycle inside
+  // extractRemainingSamples in the SAME call.
+  const meta = new ChunkMetadata(0, 0, 0, chunk.length, -1, false);
+  return demuxer.demux(chunk, 0, meta, false, true);
 }
 
 function videoTrack(demuxer: any): any {
@@ -704,7 +791,9 @@ describe('TSDemuxer PES scratch pool', function () {
         expect(pooled.audioTrack.samples.length).to.equal(
           scenario.audioSamples,
         );
-        expect(snapshot(pooled)).to.deep.equal(snapshot(baseline));
+        const ps = snapshot(pooled);
+        const bs = snapshot(baseline);
+        expect(ps).to.deep.equal(bs);
       });
     }
 
@@ -726,6 +815,17 @@ describe('TSDemuxer PES scratch pool', function () {
           `mismatch on mutated input, seed=${seed}`,
         ).to.deep.equal(snapshot(baseline));
       }
+    });
+
+    it('matches baseline output when demux is called with flush=true', function () {
+      // VOD path: a single demux(flush=true) call. The pending sample must
+      // survive the recycle at the top of extractRemainingSamples, which
+      // parses the trailing PES into a recycled buffer before the pass end.
+      const chunk1 = scenarioSplitNal()[0];
+      const pooled = demuxDirect(makeDemuxer(true), chunk1);
+      const baseline = demuxDirect(makeDemuxer(false), chunk1);
+      expect(pooled.videoTrack.samples.length).to.equal(1);
+      expect(snapshot(pooled)).to.deep.equal(snapshot(baseline));
     });
   });
 
@@ -1011,6 +1111,73 @@ describe('TSDemuxer PES scratch pool', function () {
         }
       }
       expect(checked).to.be.greaterThan(0);
+    });
+
+    it('detaches id3 metadata samples from the pooled buffers', function () {
+      const demuxer = makeDemuxer(true);
+      const chunk = (cc: number, fill: number) =>
+        concat(
+          pat(cc),
+          pmtWithId3(cc + 1),
+          ...pesPackets(
+            ID3_PID,
+            PES_ID3_SID,
+            SAMPLE_PTS,
+            new Uint8Array(60).fill(fill),
+            cc + 2,
+          ),
+        );
+      demuxAndFlush(demuxer, [chunk(0, 0x42)]);
+      const id3Track = (demuxer as any)._id3Track;
+      expect(id3Track.samples.length).to.equal(1);
+      // What an application listener may keep from FRAG_PARSING_METADATA.
+      const retained = id3Track.samples[0].data.slice();
+      expect(retained).to.deep.equal(new Uint8Array(60).fill(0x42));
+      // The remuxer clears id3Track.samples and hands these sample objects
+      // out; the next pass reopens the id3 pool and reuses the buffer.
+      id3Track.samples = [];
+      demuxAndFlush(demuxer, [chunk(1, 0x43)]);
+      expect(retained).to.deep.equal(
+        new Uint8Array(60).fill(0x42),
+        'sample data must not be rewritten by pool reuse',
+      );
+    });
+
+    it('detaches klv metadata samples from the pooled buffers', function () {
+      const demuxer = makeDemuxer(true, { enableEmsgKLVMetadata: true });
+      // Two KLV PES per chunk: the first parses at the second's PUSI. The
+      // trailing PES is dropped by the demuxer (upstream #8038 — trailing
+      // KLV is never parsed at flush), so only one sample lands per pass.
+      const chunk = (cc: number, fillA: number, fillB: number) =>
+        concat(
+          pat(cc),
+          pmtWithKlv(cc + 1),
+          ...pesPackets(
+            KLV_PID,
+            PES_ID3_SID,
+            SAMPLE_PTS,
+            klvPayload(fillA),
+            cc + 2,
+          ),
+          ...pesPackets(
+            KLV_PID,
+            PES_ID3_SID,
+            SAMPLE_PTS + 90000,
+            klvPayload(fillB),
+            cc + 3,
+          ),
+        );
+      demuxAndFlush(demuxer, [chunk(0, 0x55, 0x66)]);
+      const id3Track = (demuxer as any)._id3Track;
+      expect(id3Track.samples.length).to.equal(1);
+      const retained = id3Track.samples[0].data.slice();
+      expect(retained).to.deep.equal(klvPayload(0x55));
+      id3Track.samples = [];
+      demuxAndFlush(demuxer, [chunk(1, 0x77, 0x88)]);
+      expect(retained).to.deep.equal(
+        klvPayload(0x55),
+        'sample data must not be rewritten by pool reuse',
+      );
     });
   });
 
