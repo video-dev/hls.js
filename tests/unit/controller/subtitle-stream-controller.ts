@@ -17,6 +17,7 @@ import {
   Part,
 } from '../../../src/loader/fragment';
 import KeyLoader from '../../../src/loader/key-loader';
+import { LevelDetails } from '../../../src/loader/level-details';
 import { PlaylistLevelType } from '../../../src/types/loader';
 import { AttrList } from '../../../src/utils/attr-list';
 
@@ -194,6 +195,29 @@ describe('SubtitleStreamController', function () {
       });
       expect(subtitleStreamController.levels[0]).to.not.exist;
       expect(subtitleStreamController.setInterval).to.not.have.been.called;
+    });
+  });
+
+  describe('onLevelLoaded', function () {
+    it('ignores main level details from a failed delta update', function () {
+      const lastMainDetails = new LevelDetails('');
+      lastMainDetails.live = true;
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: lastMainDetails,
+      });
+      expect(subtitleStreamController.mainDetails).to.equal(lastMainDetails);
+
+      // Delta update that could not be merged: EXT-X-SKIP placeholders remain null
+      const failedDeltaDetails = new LevelDetails('');
+      failedDeltaDetails.live = true;
+      failedDeltaDetails.skippedSegments = 1;
+      failedDeltaDetails.fragments = [null as unknown as MediaFragment];
+      failedDeltaDetails.deltaUpdateFailed = true;
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: failedDeltaDetails,
+      });
+
+      expect(subtitleStreamController.mainDetails).to.equal(lastMainDetails);
     });
   });
 
