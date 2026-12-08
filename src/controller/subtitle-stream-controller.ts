@@ -121,6 +121,9 @@ export class SubtitleStreamController
   }
 
   private onLevelLoaded(event: Events.LEVEL_LOADED, data: LevelLoadedData) {
+    if (data.details.deltaUpdateFailed) {
+      return;
+    }
     this.mainDetails = data.details;
   }
 
