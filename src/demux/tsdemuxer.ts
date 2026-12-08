@@ -263,12 +263,18 @@ class TSDemuxer implements Demuxer {
         scratch.free.push(scratch.busy[i]);
       }
       scratch.busy = [];
-      if (scratch.free.length > MAX_PES_POOL_SIZE) {
+      // Both caps apply at any pool size: the byte budget must hold even when
+      // the count cap has not been hit (e.g. a few multi-megabyte 4K PES
+      // buffers).
+      let bytes = 0;
+      for (let i = 0; i < scratch.free.length; i++) {
+        bytes += scratch.free[i].byteLength;
+      }
+      if (
+        scratch.free.length > MAX_PES_POOL_SIZE ||
+        bytes > MAX_PES_POOL_BYTES
+      ) {
         scratch.free.sort((a, b) => a.byteLength - b.byteLength);
-        let bytes = 0;
-        for (let i = 0; i < scratch.free.length; i++) {
-          bytes += scratch.free[i].byteLength;
-        }
         let trim = 0;
         while (
           scratch.free.length - trim > MAX_PES_POOL_SIZE ||
