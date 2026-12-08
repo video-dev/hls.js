@@ -1680,6 +1680,49 @@ describe('BufferController with attached media', function () {
       (bufferController as any)._onMediaSourceOpen();
       expect(mockMediaSource.duration, 'mediaSource.duration').to.equal(10);
     });
+
+    it('sets media duration before the first SourceBuffer append when SourceBuffers are created before sourceopen is handled', function () {
+      (bufferController as any).resetBuffer('audio');
+      (bufferController as any).resetBuffer('video');
+      hls.trigger(Events.MANIFEST_PARSED, { altAudio: true } as any);
+      mockMediaSource.readyState = 'closed';
+      hls.trigger(Events.LEVEL_UPDATED, data);
+      // readyState is 'open' before the 'sourceopen' event is dispatched
+      mockMediaSource.readyState = 'open';
+      let msDuration = mockMediaSource.duration;
+      const setDuration = sandbox.spy((value: number) => {
+        msDuration = value;
+      });
+      sandbox
+        .stub(mockMediaSource, 'duration')
+        .get(() => msDuration)
+        .set(setDuration);
+
+      hls.trigger(Events.BUFFER_CODECS, {
+        video: { id: 'main', container: 'video/mp4' },
+      });
+      const initSegment = new Fragment(PlaylistLevelType.MAIN, '');
+      initSegment.sn = 'initSegment';
+      hls.trigger(Events.BUFFER_APPENDING, {
+        parent: PlaylistLevelType.MAIN,
+        type: 'video',
+        data: new Uint8Array(),
+        frag: initSegment,
+        part: null,
+        chunkMeta: new ChunkMetadata(0, 0, 0, 0),
+      });
+      expect(setDuration).to.not.have.been.called;
+      hls.trigger(Events.BUFFER_CODECS, {
+        audio: { id: 'audio', container: 'audio/mp4' },
+      });
+
+      const videoSb = getSourceBufferTrack(bufferController, 'video')
+        ?.buffer as unknown as MockSourceBuffer;
+      expect(videoSb.appendBuffer).to.have.been.calledOnce;
+      expect(setDuration).to.have.been.calledOnceWith(10);
+      expect(setDuration).to.have.been.calledBefore(videoSb.appendBuffer);
+      expect(mockMediaSource.duration, 'mediaSource.duration').to.equal(10);
+    });
   });
 
   describe('onBufferEos', function () {

@@ -179,6 +179,8 @@ export default class BufferController extends Logger implements ComponentAPI {
     this._onStartStreaming = this._onEndStreaming = null;
     // @ts-ignore
     this._onMediaEmptied = this._onMediaError = null;
+    // @ts-ignore
+    this.updateDurationSync = null;
   }
 
   private registerListeners() {
@@ -1381,14 +1383,16 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     this.updateDuration();
   }
 
+  private updateDurationSync = () => {
+    const durationAndRange = this.getDurationAndRange();
+    if (!durationAndRange) {
+      return;
+    }
+    this.updateMediaSource(durationAndRange);
+  };
+
   private updateDuration() {
-    this.blockUntilOpen(() => {
-      const durationAndRange = this.getDurationAndRange();
-      if (!durationAndRange) {
-        return;
-      }
-      this.updateMediaSource(durationAndRange);
-    });
+    this.blockUntilOpen(this.updateDurationSync);
   }
 
   private onError(event: Events.ERROR, data: ErrorData) {
@@ -1845,6 +1849,14 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
       this.hls.trigger(Events.BUFFER_CREATED, {
         tracks,
       });
+      if (!this.hls) {
+        return;
+      }
+      try {
+        this.updateDurationSync();
+      } catch (err) {
+        this.warn(`Update duration sync`, err);
+      }
       this.log(`SourceBuffers created. Running queue: ${this.operationQueue}`);
       this.sourceBuffers.forEach(([type]) => {
         this.executeNext(type);
