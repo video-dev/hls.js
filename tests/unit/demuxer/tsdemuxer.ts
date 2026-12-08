@@ -583,10 +583,15 @@ function scenarioHevc(): Uint8Array {
  * the buffers, so the detach of the pending units is load-bearing.
  */
 function scenarioSplitNal(): Uint8Array[] {
-  const idrPartial = new Uint8Array(IDR.slice(0, 100));
-  const idrRest = new Uint8Array(IDR.slice(100));
+  const idrPartial = new Uint8Array(IDR.slice(0, 168));
+  const idrRest = new Uint8Array(IDR.slice(168));
   const slice1 = concat(fakeSlice(0x41, 64), num(0, 0)); // ends with a start
   // code's zero run
+  // Sizes are engineered so the flush is forced to recycle the very buffer
+  // slice1 aliases AND overwrite its aliased region: the free pool holds
+  // AUD=2 / PES1=168 / PES2=219 payload bytes, and PES3 needs exactly 219,
+  // so best-fit can only take PES2's buffer; slice1's view sits at offset
+  // 153..219 of that buffer, fully inside the 219 bytes PES3 writes.
   const chunk1 = concat(
     pat(0),
     pmt(0),
@@ -597,14 +602,14 @@ function scenarioSplitNal(): Uint8Array[] {
       PES_VIDEO_SID,
       SAMPLE_PTS + 180000,
       concat(idrRest, num(0, 0, 1), slice1),
-      2,
+      3,
     ),
     ...pesPackets(
       256,
       PES_VIDEO_SID,
       SAMPLE_PTS + 270000,
-      concat(num(1), fakeSlice(0x42, 64), num(0, 0, 1), fakeSlice(0x43, 64)),
-      3,
+      concat(num(1), fakeSlice(0x42, 107), num(0, 0, 1), fakeSlice(0x43, 108)),
+      5,
     ),
   );
   return [chunk1];
