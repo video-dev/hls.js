@@ -574,6 +574,41 @@ function scenarioHevc(): Uint8Array {
   return concat(pat(0), pmt(0, 0x24), ...video);
 }
 
+/**
+ * NAL units split across PES packets, exercising the cross-PES fix-ups in
+ * BaseVideoParser.parseNALu (upstream #7955): an IDR continued into the next
+ * PES (append), and a start code whose zero run began in the previous PES
+ * (subarray trim on the previous unit). The leading AUD sets audFound so the
+ * sample stays pending with `track.samples` empty — the flush then recycles
+ * the buffers, so the detach of the pending units is load-bearing.
+ */
+function scenarioSplitNal(): Uint8Array[] {
+  const idrPartial = new Uint8Array(IDR.slice(0, 100));
+  const idrRest = new Uint8Array(IDR.slice(100));
+  const slice1 = concat(fakeSlice(0x41, 64), num(0, 0)); // ends with a start
+  // code's zero run
+  const chunk1 = concat(
+    pat(0),
+    pmt(0),
+    ...pesPackets(256, PES_VIDEO_SID, SAMPLE_PTS, avcAU(num(9, 240)), 0),
+    ...pesPackets(256, PES_VIDEO_SID, SAMPLE_PTS + 90000, avcAU(idrPartial), 1),
+    ...pesPackets(
+      256,
+      PES_VIDEO_SID,
+      SAMPLE_PTS + 180000,
+      concat(idrRest, num(0, 0, 1), slice1),
+      2,
+    ),
+    ...pesPackets(
+      256,
+      PES_VIDEO_SID,
+      SAMPLE_PTS + 270000,
+      concat(num(1), fakeSlice(0x42, 64), num(0, 0, 1), fakeSlice(0x43, 64)),
+      3,
+    ),
+  );
+  return [chunk1];
+}
 /** Deterministic PRNG so fuzz iterations are reproducible. */
 function lcg(seed: number): () => number {
   let state = seed >>> 0;
@@ -643,6 +678,12 @@ describe('TSDemuxer PES scratch pool', function () {
         videoSamples: 1,
         audioSamples: 0,
       },
+      {
+        name: 'NAL units split across PES packets',
+        build: scenarioSplitNal,
+        videoSamples: 1,
+        audioSamples: 0,
+      },
     ];
 
     for (let i = 0; i < scenarios.length; i++) {
@@ -668,6 +709,7 @@ describe('TSDemuxer PES scratch pool', function () {
         scenarioMulti(),
         ...scenarioParts(),
         ...scenarioOverflow(),
+        ...scenarioSplitNal(),
       ];
       for (let seed = 1; seed <= 60; seed++) {
         const base = bases[seed % bases.length];
