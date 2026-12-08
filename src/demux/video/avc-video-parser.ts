@@ -134,7 +134,7 @@ class AvcVideoParser extends BaseVideoParser {
             track.width = config.width;
             track.height = config.height;
             track.pixelRatio = config.pixelRatio;
-            track.sps = [sps];
+            track.sps = [sps.slice()];
             const codecarray = sps.subarray(1, 4);
             let codecstring = 'avc1.';
             for (let i = 0; i < 3; i++) {
@@ -153,7 +153,7 @@ class AvcVideoParser extends BaseVideoParser {
         case 8:
           push = true;
 
-          track.pps = [unit.data];
+          track.pps = [unit.data.slice()];
 
           break;
         // AUD

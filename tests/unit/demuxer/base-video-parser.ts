@@ -13,6 +13,19 @@ class TestVideoParser extends BaseVideoParser {
     return this.parseNALu(track, new Uint8Array(data), false);
   }
 
+  public setPendingSample(units: VideoSampleUnit[]) {
+    this.VideoSample = this.createVideoSample(false, 0, 0);
+    this.VideoSample.units = units;
+    this.VideoSample.length = units.reduce(
+      (length, unit) => length + unit.data.length,
+      0,
+    );
+  }
+
+  public pendingUnits(): VideoSampleUnit[] | undefined {
+    return this.VideoSample?.units;
+  }
+
   public parsePES(
     _track: DemuxedVideoTrack,
     _textTrack: DemuxedUserdataTrack,
@@ -153,6 +166,20 @@ describe('BaseVideoParser', function () {
         { data: [0x06, 0xbb], type: 6 },
       ],
     });
+  });
+
+  it('detaches pending sample units from their backing buffers', function () {
+    const backing = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    parser.setPendingSample([
+      { data: backing.subarray(2, 5), type: 1 }, // [3, 4, 5]
+    ]);
+    parser.detachPendingSample();
+    const detached = parser.pendingUnits()![0].data;
+    expect(Array.from(detached)).to.deep.equal([3, 4, 5]);
+    // Mutating the original backing store must not affect the detached unit
+    backing.fill(0);
+    expect(Array.from(detached)).to.deep.equal([3, 4, 5]);
+    expect(detached.buffer).to.not.equal(backing.buffer);
   });
 });
 

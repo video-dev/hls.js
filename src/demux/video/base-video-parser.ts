@@ -70,6 +70,20 @@ abstract class BaseVideoParser {
     }
   }
 
+  /**
+   * Copies pending sample unit data so views retained across demux passes
+   * never reference a reusable PES scratch buffer.
+   */
+  public detachPendingSample(): void {
+    const sample = this.VideoSample;
+    if (sample) {
+      const units = sample.units;
+      for (let i = 0; i < units.length; i++) {
+        units[i].data = units[i].data.slice();
+      }
+    }
+  }
+
   abstract parsePES(
     track: DemuxedVideoTrack,
     textTrack: DemuxedUserdataTrack,

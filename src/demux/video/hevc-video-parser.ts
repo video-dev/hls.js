@@ -116,17 +116,19 @@ class HevcVideoParser extends BaseVideoParser {
           break;
 
         // VPS
-        case 32:
+        case 32: {
           push = true;
+          const vps = unit.data.slice();
           if (!track.vps) {
             if (typeof track.params !== 'object') {
               track.params = {};
             }
             track.params = Object.assign(track.params, this.readVPS(unit.data));
-            this.initVPS = unit.data;
+            this.initVPS = vps;
           }
-          track.vps = [unit.data];
+          track.vps = [vps];
           break;
+        }
 
         // SPS
         case 33:
@@ -213,7 +215,7 @@ class HevcVideoParser extends BaseVideoParser {
     vps: Uint8Array[] | undefined,
   ) {
     if ((!!vps && vps[0] === this.initVPS) || (!vps && !parameterSets.length)) {
-      parameterSets.push(data);
+      parameterSets.push(data.slice());
     }
   }
 
