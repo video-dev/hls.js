@@ -1741,6 +1741,87 @@ describe('BufferController with attached media', function () {
     });
   });
 
+  describe('blockBuffers', function () {
+    let blockBuffers: (
+      onUnblocked: () => void,
+      bufferNames?: SourceBufferName[],
+    ) => Promise<void>;
+    const operation = (
+      label: string,
+      execute: () => void,
+    ): BufferOperation => ({
+      label,
+      execute,
+      onStart: () => {},
+      onComplete: () => {},
+      onError: () => {},
+    });
+
+    beforeEach(function () {
+      blockBuffers = (bufferController as any).blockBuffers.bind(
+        bufferController,
+      );
+    });
+
+    it('holds each SourceBuffer queue until the callback of the group that blocked it has run', function () {
+      const audioSb = getSourceBufferTrack(bufferController, 'audio')
+        ?.buffer as unknown as MockSourceBuffer;
+      const videoSb = getSourceBufferTrack(bufferController, 'video')
+        ?.buffer as unknown as MockSourceBuffer;
+      const calls: string[] = [];
+      operationQueue.append(
+        operation('audio-append', () => {}),
+        'audio',
+      );
+      const audioOnly = blockBuffers(() => {
+        calls.push('audio callback');
+      }, ['audio']);
+      const audioAndVideo = blockBuffers(() => {
+        calls.push(
+          `audio+video callback (video updating: ${videoSb.updating})`,
+        );
+      });
+      operationQueue.append(
+        operation('video-append', () => {
+          videoSb.updating = true;
+          calls.push('video-append');
+        }),
+        'video',
+      );
+      expect(calls).to.deep.equal([]);
+
+      audioSb.dispatchEvent(new Event('updateend'));
+
+      return Promise.all([audioOnly, audioAndVideo]).then(() => {
+        expect(calls).to.deep.equal([
+          'audio callback',
+          'audio+video callback (video updating: false)',
+          'video-append',
+        ]);
+      });
+    });
+
+    it('releases blocked SourceBuffer queues when the callback throws', function () {
+      const callbackError = new Error('callback error');
+      const blocked = blockBuffers(() => {
+        throw callbackError;
+      }, ['audio']);
+      const audioAppend = sandbox.spy();
+      operationQueue.append(operation('audio-append', audioAppend), 'audio');
+      expect(audioAppend).to.not.have.been.called;
+
+      return blocked.then(
+        () => {
+          throw new Error('Expected blockBuffers to reject');
+        },
+        (error) => {
+          expect(error).to.equal(callbackError);
+          expect(audioAppend).to.have.been.calledOnce;
+        },
+      );
+    });
+  });
+
   describe('blockAudio / unblockAudio', function () {
     function triggerAudioAppend(start: number, duration: number) {
       const frag = new Fragment(PlaylistLevelType.AUDIO, '');
