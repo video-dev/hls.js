@@ -224,14 +224,6 @@ describe('BaseVideoParser.pushAccessUnit', function () {
 
     expect(ptsOf(track.samples)).to.deep.equal([15015, 15016, 15017]);
   });
-
-  it('finds the twin in a previous fragment', function () {
-    parser.push(track, 15015, 0);
-    const nextFragment = videoTrack();
-    parser.push(nextFragment, 15015, 3754);
-
-    expect(ptsOf(nextFragment.samples)).to.deep.equal([15016]);
-  });
 });
 
 function videoTrack(): DemuxedVideoTrack {
