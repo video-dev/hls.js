@@ -26,6 +26,7 @@ import { ChunkMetadata } from '../types/transmuxer';
 import { BufferHelper } from '../utils/buffer-helper';
 import { alignStream } from '../utils/discontinuities';
 import {
+  canDecryptInSoftware,
   getAesModeFromFullSegmentMethod,
   isFullSegmentEncryption,
 } from '../utils/encryption-methods-util';
@@ -1154,9 +1155,16 @@ export default class BaseStreamController
     }
     this.state = State.FRAG_LOADING;
 
-    // Load key before streaming fragment data
+    // Load key before streaming fragment data (segments software AES cannot decrypt are loaded whole)
+    const method = frag.decryptdata?.method;
     const dataOnProgress =
-      this.config.progressive && frag.type !== PlaylistLevelType.SUBTITLE;
+      this.config.progressive &&
+      frag.type !== PlaylistLevelType.SUBTITLE &&
+      !(
+        method &&
+        isFullSegmentEncryption(method) &&
+        !canDecryptInSoftware(method, this.config.enableSoftwareAES)
+      );
 
     let result: Promise<PartsLoadedData | FragLoadedData | null>;
     if (dataOnProgress && keyLoadingPromise) {

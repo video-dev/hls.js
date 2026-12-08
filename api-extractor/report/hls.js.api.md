@@ -1229,6 +1229,8 @@ export class Decrypter {
     isSync(): boolean;
     // (undocumented)
     reset(): void;
+    // (undocumented)
+    softwareDecrypt(data: Uint8Array, key: ArrayBuffer, iv: ArrayBuffer, aesMode: DecrypterAesMode): ArrayBuffer | null;
 }
 
 // Warning: (ae-missing-release-tag) "DecrypterAesMode" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)

@@ -104,7 +104,7 @@ export default class Decrypter {
 
   // Software decryption is progressive. Progressive decryption may not return a result on each call. Any cached
   // data is handled in the flush() call
-  private softwareDecrypt(
+  public softwareDecrypt(
     data: Uint8Array,
     key: ArrayBuffer,
     iv: ArrayBuffer,
