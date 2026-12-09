@@ -3201,16 +3201,16 @@ a{$bar}.mp4
     });
     it('parses Media Playlist with a variable named "constructor"', function () {
       const level = `#EXTM3U
-      #EXT-X-VERSION:1
-      #EXT-X-MEDIA-SEQUENCE:1
-      #EXT-X-TARGETDURATION:5
-      #EXT-X-DEFINE:NAME="constructor",VALUE="https://cdn1.example"
-      #EXTINF:4
-      {$constructor}/segment.ts
-      #EXTINF:4
-      2.mp4
-      #EXTINF:4
-      3.mp4`;
+#EXT-X-VERSION:1
+#EXT-X-MEDIA-SEQUENCE:1
+#EXT-X-TARGETDURATION:5
+#EXT-X-DEFINE:NAME="constructor",VALUE="https://cdn1.example"
+#EXTINF:4
+{$constructor}/segment.ts
+#EXTINF:4
+2.mp4
+#EXTINF:4
+3.mp4`;
       const details = M3U8Parser.parseLevelPlaylist(
         level,
         'http://example.com/hls/index.m3u8',
@@ -3233,15 +3233,15 @@ a{$bar}.mp4
     });
     it('fails to parse Media Playlist when variable reference is "toString"', function () {
       const level = `#EXTM3U
-      #EXT-X-VERSION:1
-      #EXT-X-MEDIA-SEQUENCE:1
-      #EXT-X-TARGETDURATION:5
-      #EXTINF:4
-      a{$toString}.mp4
-      #EXTINF:4
-      2.mp4
-      #EXTINF:4
-      3.mp4`;
+#EXT-X-VERSION:1
+#EXT-X-MEDIA-SEQUENCE:1
+#EXT-X-TARGETDURATION:5
+#EXTINF:4
+a{$toString}.mp4
+#EXTINF:4
+2.mp4
+#EXTINF:4
+3.mp4`;
       const details = M3U8Parser.parseLevelPlaylist(
         level,
         'http://example.com/hls/index.m3u8',
