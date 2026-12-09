@@ -3221,7 +3221,7 @@ a{$bar}.mp4
       );
       expect(details.playlistParsingError).to.be.null;
       expect(details.fragments.length).to.equal(3);
-      expect(details.variableList?.['constructor']).to.equal(
+      expect(details.variableList?.constructor).to.equal(
         'https://cdn1.example',
       );
       expect(details.fragments[0].relurl).to.equal(
