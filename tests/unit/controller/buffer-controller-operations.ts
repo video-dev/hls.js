@@ -1993,7 +1993,7 @@ describe('BufferController with attached media', function () {
       expect(audioQueue.length).to.equal(1);
       expect(audioQueue[0].label).to.equal('append-audio');
       expect(audioBuffer!.appendBuffer).to.have.been.calledOnce;
-      setSourceBufferBufferedRange(bufferController, 'audio', 0, 2);
+      setSourceBufferBufferedRange(bufferController, 'audio', 0, 6);
 
       // While audio[0] is still in-flight (no updateend yet), second audio
       // arrives ahead of video — block-audio lands behind the in-flight append
@@ -2018,6 +2018,47 @@ describe('BufferController with attached media', function () {
         'block-audio should have self-resolved',
       ).to.be.false;
       expect(audioBuffer!.appendBuffer).to.have.been.calledTwice;
+    });
+
+    it('does not block audio far ahead of the playhead after a backward seek', function () {
+      const audioBuffer = getSourceBufferTrack(
+        bufferController,
+        'audio',
+      )?.buffer;
+      const audioQueue = getAudioQueue();
+
+      // Playing at ~300 with audio buffered ahead of video
+      setSourceBufferBufferedRange(bufferController, 'video', 299.48, 307.38);
+      setSourceBufferBufferedRange(bufferController, 'audio', 295.96, 311.96);
+      (bufferController as any).lastVideoAppendEnd = 307.38;
+
+      // Seek back to the start. Main reloads video from 0 until the forward
+      // buffer is full, then stops appending.
+      mockMedia.currentTime = 0;
+      const duration = 7.88;
+      for (let i = 0; i < 10; i++) {
+        triggerVideoAppend(i * duration, duration);
+        completeAppend('video');
+        setSourceBufferBufferedRange(
+          bufferController,
+          'video',
+          i * duration,
+          (i + 1) * duration,
+        );
+      }
+
+      // The audio segment that was nearly downloaded when the seek began (so
+      // it was not aborted) arrives afterwards. Video will not be appended at
+      // its position while the forward buffer is full, so holding it behind a
+      // block-audio operation deadlocks playback: the audio-stream-controller
+      // waits for it to buffer before loading audio at the playhead.
+      triggerAudioAppend(311.96, 8);
+
+      expect(
+        audioQueue.some((op) => op.label === 'block-audio'),
+        'audio far ahead of the playhead should not wait for video',
+      ).to.be.false;
+      expect(audioBuffer!.appendBuffer).to.have.been.calledOnce;
     });
 
     it('does not block audio from main parent (muxed content)', function () {
