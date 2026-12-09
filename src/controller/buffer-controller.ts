@@ -897,7 +897,8 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
           this.blockAudio(partOrFrag);
         } else if (
           !BufferHelper.isBuffered(videoSb, pTime) &&
-          this.lastVideoAppendEnd < pTime
+          this.lastVideoAppendEnd < pTime &&
+          BufferHelper.isBuffered(audioSb, this.lastVideoAppendEnd)
         ) {
           // audio is ahead of video
           this.blockAudio(partOrFrag);

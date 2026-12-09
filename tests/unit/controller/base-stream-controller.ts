@@ -555,6 +555,34 @@ describe('BaseStreamController', function () {
         expect(resetSpy).to.have.been.calledOnce;
       });
 
+      it('should abort a nearly downloaded fragment when seeking backward far outside the forward buffer target', function () {
+        // Playing at ~300 while the segment at 311.96 is nearly downloaded, then
+        // seeking back to the start. A fragment 312s past the seek target is of
+        // no use there; keeping it leaves the controller waiting on it (audio is
+        // then held behind video in the buffer-controller and never buffers).
+        Object.defineProperty(mockFragment, 'start', { value: 311.96 });
+        Object.defineProperty(mockFragment, 'end', { value: 319.96 });
+        mockFragment.duration = 8;
+        baseStreamController.lastCurrentTime = 300.6;
+        media.currentTime = 0;
+        mockFragment.loader = {
+          stats: {
+            loading: { first: 100 },
+            total: 1000000,
+            loaded: 990000, // Nearly complete (10k bytes remaining = 0.08s < 0.15s)
+          },
+        } as any;
+        baseStreamController.config.abrEwmaDefaultEstimate = 1000000;
+        baseStreamController.hls.bandwidthEstimate = NaN;
+        baseStreamController.config.maxBufferLength = 30;
+        media.buffered = new TimeRangesMock([299.48, 307.38]);
+
+        baseStreamController.onMediaSeeking();
+
+        expect(mockFragment.abortRequests).to.have.been.calledOnce;
+        expect(resetSpy).to.have.been.calledOnce;
+      });
+
       it('should clear fragPrevious when seeking outside fragment range', function () {
         const previousFrag = new Fragment(
           PlaylistLevelType.MAIN,

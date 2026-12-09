@@ -429,11 +429,14 @@ export default class BaseStreamController
         const pastFragment = currentTime > fragEndOffset;
         // if the seek position is outside the current fragment range
         if (beforeFragment || pastFragment) {
-          // Only abort an active fragment load if the seek is past the fragment or the fragment isn't nearly downloaded
+          // Only abort an active fragment load if the seek is past the fragment, it isn't nearly downloaded,
+          // or it is beyond the new forward buffer target.
           if (
             (fragCurrent.loader ||
               fragCurrent.type === PlaylistLevelType.SUBTITLE) &&
-            (pastFragment || !this.isFragmentNearlyDownloaded(fragCurrent))
+            (pastFragment ||
+              fragCurrent.start - currentTime > this.getMaxBufferLength() ||
+              !this.isFragmentNearlyDownloaded(fragCurrent))
           ) {
             this.log(
               `Cancelling fragment load for seek (sn: ${fragCurrent.sn}) - ${beforeFragment ? 'backward' : 'forward'} seek`,
