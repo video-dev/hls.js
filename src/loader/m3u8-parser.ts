@@ -340,7 +340,6 @@ export default class M3U8Parser {
     let levelkeys: LevelKeys | undefined;
     let firstPdtIndex = -1;
     let createNextFrag = false;
-    let nextByteRange: string | null = null;
     let serverControlAttrs: AttrList | undefined;
 
     LEVEL_PLAYLIST_REGEX_FAST.lastIndex = 0;
@@ -369,14 +368,6 @@ export default class M3U8Parser {
         frag.level = id;
         if (currentInitSegment) {
           frag.initSegment = currentInitSegment;
-          if (currentInitSegment.rawProgramDateTime) {
-            frag.rawProgramDateTime = currentInitSegment.rawProgramDateTime;
-            currentInitSegment.rawProgramDateTime = null;
-          }
-          if (nextByteRange) {
-            frag.setByteRange(nextByteRange);
-            nextByteRange = null;
-          }
         }
       }
 
@@ -639,35 +630,14 @@ export default class M3U8Parser {
             level.startTimeOffset = parseStartTimeOffset(value1);
             break;
           case 'MAP': {
+            // The init segment gets its own Fragment. Tags already parsed for the
+            // next Media Segment (EXT-X-BYTERANGE, EXT-X-GAP, ...) stay on `frag`,
+            // whether EXT-X-MAP comes before or after its #EXTINF.
             const mapAttrs = new AttrList(value1, level);
-            if (frag.duration) {
-              // Initial segment tag is after segment duration tag.
-              //   #EXTINF: 6.0
-              //   #EXT-X-MAP:URI="init.mp4
-              const init = new Fragment(type, base);
-              setInitSegment(init, mapAttrs, id, levelkeys);
-              currentInitSegment = init;
-              frag.initSegment = currentInitSegment;
-              if (
-                currentInitSegment.rawProgramDateTime &&
-                !frag.rawProgramDateTime
-              ) {
-                frag.rawProgramDateTime = currentInitSegment.rawProgramDateTime;
-              }
-            } else {
-              // Initial segment tag is before segment duration tag
-              // Handle case where EXT-X-MAP is declared after EXT-X-BYTERANGE
-              const end = frag.byteRangeEndOffset;
-              if (end) {
-                const start = frag.byteRangeStartOffset as number;
-                nextByteRange = `${end - start}@${start}`;
-              } else {
-                nextByteRange = null;
-              }
-              setInitSegment(frag, mapAttrs, id, levelkeys);
-              currentInitSegment = frag;
-              createNextFrag = true;
-            }
+            const init = new Fragment(type, base);
+            setInitSegment(init, mapAttrs, id, levelkeys);
+            currentInitSegment = init;
+            frag.initSegment = currentInitSegment;
             currentInitSegment.cc = discontinuityCounter;
             break;
           }
@@ -749,6 +719,9 @@ export default class M3U8Parser {
         programDateTimes,
       );
       frag.cc = discontinuityCounter;
+      // Also set up the first fragment, used as the hint when no Media Segment URI precedes its parts
+      frag.sn = currentSN;
+      frag.level = id;
       level.fragmentHint = frag as MediaFragment;
       if (levelkeys) {
         setFragLevelKeys(frag, levelkeys, level);
