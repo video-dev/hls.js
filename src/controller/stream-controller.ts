@@ -118,6 +118,7 @@ export default class StreamController
     super.unregisterListeners();
     const { hls } = this;
     hls.off(Events.MANIFEST_PARSED, this.onManifestParsed, this);
+    hls.off(Events.LEVEL_LOADING, this.onLevelLoading, this);
     hls.off(Events.LEVEL_LOADED, this.onLevelLoaded, this);
     hls.off(
       Events.FRAG_LOAD_EMERGENCY_ABORTED,
