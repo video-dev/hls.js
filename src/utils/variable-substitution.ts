@@ -52,7 +52,7 @@ export function addVariableDefinition(
 ) {
   let variableList = parsed.variableList;
   if (!variableList) {
-    parsed.variableList = variableList = Object.create(null);
+    parsed.variableList = variableList = Object.create(null) as VariableMap;
   }
   let NAME: string;
   let VALUE;
