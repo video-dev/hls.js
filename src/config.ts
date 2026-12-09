@@ -398,6 +398,8 @@ export type HlsConfig = {
   assetPlayerId?: string;
   // MediaCapabilies API for level, track, and switch filtering
   useMediaCapabilities: boolean;
+  // Set spatialRendering in MediaCapabilities audio queries for spatial (JOC/IMS) tracks
+  useSpatialRenderingCapabilities: boolean;
 
   streamController: typeof StreamController;
   abrController: typeof AbrController;
@@ -539,6 +541,7 @@ export const hlsDefaultConfig: HlsConfig = {
   interstitialLiveLookAhead: 10,
   iframeCacheLimit: 2 * 1024 * 1024,
   useMediaCapabilities: __USE_MEDIA_CAPABILITIES__,
+  useSpatialRenderingCapabilities: false,
   preserveManualLevelOnError: false,
   errorPenaltyExpireMs: 0, // used by error-controller and abr-controller
 

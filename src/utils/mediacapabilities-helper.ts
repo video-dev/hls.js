@@ -121,6 +121,7 @@ export function getMediaDecodingInfoPromise(
     string,
     Promise<MediaCapabilitiesDecodingInfo> | undefined
   > = {},
+  useSpatialRendering: boolean = false,
 ): Promise<MediaDecodingInfo> {
   const videoCodecs = level.videoCodec;
   if ((!videoCodecs && !level.audioCodec) || !mediaCapabilities) {
@@ -135,6 +136,7 @@ export function getMediaDecodingInfoPromise(
     level,
     audioTracksByGroup,
     videoCount > 0,
+    useSpatialRendering,
   );
   const audioCount = audioDecodeList.length;
   for (let i = videoCount || 1 * audioCount || 1; i--; ) {
@@ -227,6 +229,7 @@ function makeAudioConfigurations(
   level: Level,
   audioTracksByGroup: AudioTracksByGroup,
   hasVideo: boolean,
+  useSpatialRendering: boolean,
 ): AudioConfiguration[] {
   const audioCodecs = level.audioCodec?.split(',');
   const combinedBitrate = getVariantDecodingBitrate(level);
@@ -239,6 +242,9 @@ function makeAudioConfigurations(
         return tracks.reduce((configs, audioTrack) => {
           if (audioTrack.groupId === audioGroupId) {
             const channelsNumber = parseFloat(audioTrack.channels || '');
+            const isSpatial =
+              audioTrack.channels?.includes('JOC') ||
+              audioTrack.channels?.includes('IMS');
             audioCodecs.forEach((audioCodec) => {
               const audioConfiguration: AudioConfiguration = {
                 contentType: mimeTypeForCodec(audioCodec, 'audio'),
@@ -248,6 +254,9 @@ function makeAudioConfigurations(
               };
               if (channelsNumber) {
                 audioConfiguration.channels = '' + channelsNumber;
+              }
+              if (isSpatial && useSpatialRendering) {
+                audioConfiguration.spatialRendering = true;
               }
               configs.push(audioConfiguration);
             });
