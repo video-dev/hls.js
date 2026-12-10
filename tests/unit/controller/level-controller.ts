@@ -1102,6 +1102,50 @@ http://bar.example.com/md/prog_index.m3u8`;
         'subs-it',
       ]);
     });
+
+    it('keeps variants with the same URI and bitrate but different SCORE as separate levels', function () {
+      const scorePlaylist = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud-atmos",NAME="Atmos",URI="atmos.m3u8",DEFAULT=YES,AUTOSELECT=YES,CHANNELS="12/JOC"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud-stereo",NAME="Stereo",URI="stereo.m3u8",DEFAULT=YES,AUTOSELECT=YES,CHANNELS="2"
+#EXT-X-STREAM-INF:BANDWIDTH=652240,CODECS="hvc1.1.6.L120.90,ec-3",RESOLUTION=1920x1080,FRAME-RATE=25.000,AUDIO="aud-atmos",SCORE=1.00
+video.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=652240,CODECS="hvc1.1.6.L120.90,ec-3",RESOLUTION=1920x1080,FRAME-RATE=25.000,AUDIO="aud-stereo",SCORE=0.01
+video.m3u8
+`;
+      const parsedMultivariant = M3U8Parser.parseMasterPlaylist(
+        scorePlaylist,
+        'http://example.com/main.m3u8',
+      );
+      const parsedAudio =
+        M3U8Parser.parseMasterPlaylistMedia(
+          scorePlaylist,
+          'http://example.com/main.m3u8',
+          parsedMultivariant,
+        ).AUDIO ?? [];
+      levelController.onManifestLoaded(Events.MANIFEST_LOADED, {
+        levels: parsedMultivariant.levels,
+        iframeVariants: [],
+        audioTracks: parsedAudio,
+        subtitles: [],
+        networkDetails: new Response('ok'),
+        url: 'https://example.com/prog.m3u8',
+        stats: new LoadStats(),
+        sessionData: null,
+        sessionKeys: null,
+        contentSteering: null,
+        startTimeOffset: null,
+        variableList: null,
+      });
+      const { payload } = hls.getEventData(0) as {
+        payload: ManifestParsedData;
+      };
+      const { levels } = payload;
+      expect(levels).to.have.lengthOf(2, 'MANIFEST_PARSED levels');
+      const atmosLevel = levels.filter((level) => level.score === 1)[0];
+      const stereoLevel = levels.filter((level) => level.score === 0.01)[0];
+      expect(atmosLevel?.audioGroups).to.deep.equal(['aud-atmos']);
+      expect(stereoLevel?.audioGroups).to.deep.equal(['aud-stereo']);
+    });
   });
 
   describe('Content Steering Pathways', function () {
