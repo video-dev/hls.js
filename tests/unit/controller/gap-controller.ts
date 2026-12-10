@@ -27,7 +27,11 @@ type GapControllerTestable = Omit<GapController, ''> & {
   stallReported: boolean;
   waiting: number;
   _reportStall(bufferInfo: BufferInfo): void;
-  _tryFixBufferStall(bufferInfo: BufferInfo, stalledDurationMs: number): void;
+  _tryFixBufferStall(
+    bufferInfo: BufferInfo,
+    stalledDurationMs: number,
+    currentTime?: number,
+  ): void;
   _tryNudgeBuffer(bufferInfo: BufferInfo): void;
   _trySkipBufferHole(partial: Fragment | null): number;
 };
@@ -242,6 +246,47 @@ describe('GapController', function () {
       const mockStallDuration = (config.highBufferWatchdogPeriod + 1) * 1000;
       const nudgeStub = sandbox.stub(gapController, '_tryNudgeBuffer');
       gapController._tryFixBufferStall(bufferInfo, mockStallDuration);
+      expect(nudgeStub).to.have.not.been.called;
+    });
+
+    it('should nudge when stalled in a single buffered range with readyState >= HAVE_FUTURE_DATA', function () {
+      (media as any).readyState = 4;
+      gapController.waiting = 0;
+      const bufferInfo = BufferHelper.bufferedInfo(
+        [{ start: 0.04, end: 10 }],
+        0.14,
+        0,
+      );
+      const mockStallDuration = (config.highBufferWatchdogPeriod + 1) * 1000;
+      const nudgeStub = sandbox.stub(gapController, '_tryNudgeBuffer');
+      gapController._tryFixBufferStall(bufferInfo, mockStallDuration, 0.14);
+      expect(nudgeStub).to.have.been.calledOnce;
+    });
+
+    it('should not nudge in a single buffered range when readyState < HAVE_FUTURE_DATA', function () {
+      (media as any).readyState = 2;
+      const bufferInfo = BufferHelper.bufferedInfo(
+        [{ start: 0.04, end: 10 }],
+        0.14,
+        0,
+      );
+      const mockStallDuration = (config.highBufferWatchdogPeriod + 1) * 1000;
+      const nudgeStub = sandbox.stub(gapController, '_tryNudgeBuffer');
+      gapController._tryFixBufferStall(bufferInfo, mockStallDuration, 0.14);
+      expect(nudgeStub).to.have.not.been.called;
+    });
+
+    it('should not nudge in a single buffered range while resuming from waiting', function () {
+      (media as any).readyState = 4;
+      const bufferInfo = BufferHelper.bufferedInfo(
+        [{ start: 0.04, end: 10 }],
+        0.14,
+        0,
+      );
+      const mockStallDuration = (config.highBufferWatchdogPeriod + 1) * 1000;
+      const nudgeStub = sandbox.stub(gapController, '_tryNudgeBuffer');
+      gapController.waiting = self.performance.now();
+      gapController._tryFixBufferStall(bufferInfo, mockStallDuration, 0.14);
       expect(nudgeStub).to.have.not.been.called;
     });
 
