@@ -412,6 +412,10 @@ export default class M3U8Parser {
           prevFrag = frag;
           totalduration += frag.duration;
           currentSN++;
+          if (currentPart > 0 && level.partList) {
+            // The segment URI follows its EXT-X-PART tags: the last one is its final part
+            level.partList[level.partList.length - 1].final = true;
+          }
           currentPart = 0;
 
           const byteRange = frag.byteRange;
