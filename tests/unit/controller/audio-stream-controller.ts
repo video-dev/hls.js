@@ -476,6 +476,30 @@ describe('AudioStreamController', function () {
       );
       expect(audioStreamController.tick).to.have.been.calledOnce;
     });
+    it('applies playlist sliding once when switching back to a previously loaded live track', function () {
+      audioStreamController.levels = tracks;
+      // Live main playlist, already positioned at 40s
+      mainLoadedData = getLevelLoadedData(4, 7, true);
+      adjustSlidingStart(40, mainLoadedData.details);
+      audioStreamController.mainDetails = mainLoadedData.details;
+      // Stale details from the last time track 0 was selected
+      tracks[0].details = getTrackLoadedData(0, 3, true).details;
+      // Details of the track that was playing until the switch (aligned with main)
+      const lastLoaded = getTrackLoadedData(4, 7, true).details;
+      adjustSlidingStart(40, lastLoaded);
+      tracks[1].details = lastLoaded;
+      (
+        audioStreamController as unknown as { levelLastLoaded: Level }
+      ).levelLastLoaded = tracks[1];
+
+      trackLoadedData = getTrackLoadedData(4, 7, true);
+      audioStreamController.onAudioTrackLoaded(
+        Events.AUDIO_TRACK_LOADED,
+        trackLoadedData,
+      );
+
+      expect(trackLoadedData.details.fragments[0].start).to.equal(40);
+    });
   });
 
   describe('checkFragmentChanged', function () {

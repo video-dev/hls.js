@@ -580,6 +580,7 @@ class AudioStreamController
         return;
       }
 
+      const fragmentStart = newDetails.fragmentStart;
       if (trackLevel.details) {
         sliding = this.alignPlaylists(
           newDetails,
@@ -587,7 +588,12 @@ class AudioStreamController
           this.levelLastLoaded?.details,
         );
       }
-      if (!newDetails.alignedSliding) {
+      // Do not apply sliding a second time when alignPlaylists already moved the
+      // playlist (e.g. when switching back to a previously loaded track)
+      if (
+        !newDetails.alignedSliding &&
+        newDetails.fragmentStart === fragmentStart
+      ) {
         // Align audio rendition with the "main" playlist on discontinuity change
         // or program-date-time (PDT)
         alignStream(mainDetails, newDetails, this);
