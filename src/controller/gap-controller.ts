@@ -503,13 +503,19 @@ export default class GapController extends TaskLoop {
     // to start playing properly.
     const bufferedRanges = bufferInfo.buffered;
     const adjacentTraversal = this.adjacentTraversal(bufferInfo, currentTime);
+    // Stalled with enough data to play (readyState >= HAVE_FUTURE_DATA, WebKit after a seek at startup #8177)
+    const highBufferStall =
+      bufferInfo.len > config.maxBufferHole &&
+      media.readyState >= 3 &&
+      !this.waiting;
     if (
       ((bufferedRanges &&
         bufferedRanges.length > 1 &&
         bufferInfo.len > config.maxBufferHole) ||
         (bufferInfo.nextStart &&
           (bufferInfo.nextStart - currentTime < config.maxBufferHole ||
-            adjacentTraversal))) &&
+            adjacentTraversal)) ||
+        highBufferStall) &&
       (stalledDurationMs > config.highBufferWatchdogPeriod * 1000 ||
         this.waiting)
     ) {
