@@ -1413,15 +1413,39 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     segmentBytes: number,
     playlistType: PlaylistLevelType,
   ): number {
-    const { media } = this;
+    const { media, details, fragmentTracker: tracker } = this;
     if (!media) {
       return 0;
     }
-    return this.fragmentTracker.getBackBufferEvictionEnd(
-      media.currentTime,
+    const time = media.currentTime;
+    if (type === 'audio') {
+      return tracker.getBackBufferEvictionEnd(time, playlistType, segmentBytes);
+    }
+
+    // MSE may remove dependent frames up to the next sync sample. Keep a
+    // segment behind the playhead (+0.5s for TARGETDURATION rounding).
+    const buffer = this.tracks[type]?.buffer;
+    if (
+      !details ||
+      !buffer ||
+      !Number.isFinite(time) ||
+      !Number.isFinite(details.targetduration) ||
+      details.targetduration <= 0
+    ) {
+      return 0;
+    }
+    const before = time - (details.targetduration + 0.5);
+    if (before <= 0) {
+      return 0;
+    }
+    const end = tracker.getBackBufferEvictionEnd(
+      before,
       playlistType,
       segmentBytes,
     );
+    const buffered = BufferHelper.getBuffered(buffer);
+    // Do not retry a removal of data the browser already evicted.
+    return buffered.length && end > buffered.start(0) ? end : 0;
   }
 
   // LoadStats identifies one load across live Fragment replacements.

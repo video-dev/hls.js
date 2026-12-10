@@ -1427,6 +1427,63 @@ describe('BufferController with attached media', function () {
     });
   });
 
+  describe('quota eviction target', function () {
+    function trackFragments(...ends: number[]) {
+      ends.forEach((end, sn) => {
+        const frag = new Fragment(PlaylistLevelType.MAIN, '');
+        frag.sn = sn;
+        frag.start = end - 2;
+        frag.duration = 2;
+        frag.stats.loaded = 1;
+        fragmentTracker.fragBuffered(frag as MediaFragment, true);
+      });
+    }
+
+    function target(type: SourceBufferName = 'video') {
+      return (bufferController as any).getBackBufferEvictionTarget(
+        type,
+        2,
+        PlaylistLevelType.MAIN,
+      );
+    }
+
+    beforeEach(function () {
+      (bufferController as any).details = { targetduration: 6 };
+    });
+
+    it('does not evict video up to a fragment too close to the playhead', function () {
+      mockMedia.currentTime = 72.208;
+      setSourceBufferBufferedRange(bufferController, 'video', 64.647, 186);
+      trackFragments(68.902);
+      expect(target()).to.equal(0);
+    });
+
+    it('selects an older fragment end for video without changing audio eviction', function () {
+      mockMedia.currentTime = 88.041;
+      setSourceBufferBufferedRange(bufferController, 'video', 78.578, 186);
+      trackFragments(78.662, 83.5);
+      expect(target()).to.equal(78.662);
+      expect(target('audio')).to.equal(83.5);
+    });
+
+    it('can evict a safe prefix during a seek, even if the destination is unbuffered', function () {
+      mockMedia.currentTime = 26.25;
+      Object.defineProperty(mockMedia, 'seeking', { value: true });
+      setSourceBufferBufferedRange(bufferController, 'video', 0, 12);
+      trackFragments(6, 8);
+      expect(target()).to.equal(8);
+      setSourceBufferBufferedRange(bufferController, 'video', 24, 30);
+      expect(target()).to.equal(8);
+    });
+
+    it('ignores a tracked fragment that is no longer in the video buffer', function () {
+      mockMedia.currentTime = 72.208;
+      setSourceBufferBufferedRange(bufferController, 'video', 64.647, 186);
+      trackFragments(40);
+      expect(target()).to.equal(0);
+    });
+  });
+
   describe('trimBuffers', function () {
     it('exits early if no media is defined', function () {
       delete (bufferController as any).media;
