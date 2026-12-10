@@ -60,8 +60,9 @@ export function alignStream(
     alignMediaPlaylistByPDT(details, switchDetails, logger);
   }
   if (!details.alignedSliding && !details.skippedSegments) {
-    // Overlap with switchDetails when nothing else has positioned details. Media Sequence Numbers
-    // are not comparable across different playlists, so they are not used to align variants or renditions.
+    // Overlap with switchDetails when nothing else has positioned details, or when they do not overlap at all.
+    // Media Sequence Numbers are not comparable across different playlists, so they are not used to align
+    // variants or renditions.
     // Delta updates are not aligned here; mergeDetails positions them using the last update.
     adjustSliding(switchDetails, details, false, logger);
   }

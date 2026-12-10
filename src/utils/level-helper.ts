@@ -532,10 +532,14 @@ export function adjustSliding(
     start = oldDetails.fragmentStart + delta * newDetails.levelTargetDuration;
   } else if (
     !skippedSegments &&
-    newDetails.fragmentStart === (newDetails.appliedTimelineOffset || 0)
+    (newDetails.fragmentStart === (newDetails.appliedTimelineOffset || 0) ||
+      (!matchingStableVariantOrRendition &&
+        oldFragments.length > 0 &&
+        !playlistsOverlap(oldDetails, newDetails)))
   ) {
     // Overlap with the other playlist when there is no earlier information to position new details
-    // (different variant or rendition, or an update that went back in sequence)
+    // (different variant or rendition, or an update that went back in sequence), or when details
+    // positioned from their own history do not overlap a different playlist at all
     start = oldDetails.fragmentStart;
     logger?.log(
       `Aligning playlist start with ${matchingStableVariantOrRendition ? 'last update' : 'other playlist'} (start: ${start})`,
@@ -547,6 +551,10 @@ export function adjustSliding(
   const sliding = start - firstFragment.start;
   addSliding(newDetails, sliding, skippedSegments);
   return sliding;
+}
+
+function playlistsOverlap(a: LevelDetails, b: LevelDetails): boolean {
+  return a.fragmentStart < b.edge && b.fragmentStart < a.edge;
 }
 
 export function addSliding(

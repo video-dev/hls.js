@@ -259,6 +259,14 @@ describe('LevelHelper Tests', function () {
       expect(actual).to.deep.equal([10, 15, 20]);
     });
 
+    it('overlaps a positioned playlist that does not overlap a different playlist', function () {
+      const otherPlaylist = generatePlaylist([1, 2, 3], 2);
+      const newPlaylist = generatePlaylist([3, 4, 5], 100);
+      adjustSliding(otherPlaylist, newPlaylist, false);
+      const actual = newPlaylist.fragments.map((f) => f.start);
+      expect(actual).to.deep.equal([2, 7, 12]);
+    });
+
     it('overlaps a playlist offset by timelineOffset with a different playlist', function () {
       const otherPlaylist = generatePlaylist([1, 2, 3], 102);
       const newPlaylist = generatePlaylist([3, 4, 5], 100);
