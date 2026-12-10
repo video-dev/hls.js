@@ -439,6 +439,7 @@ export class Part extends BaseSegment {
   public readonly fragment: MediaFragment;
   public readonly index: number;
   public gap: boolean = false;
+  public final: boolean = false;
 
   constructor(
     partAttrs: AttrList,
