@@ -19,6 +19,7 @@ import { Level } from '../../../src/types/level';
 import { PlaylistLevelType } from '../../../src/types/loader';
 import { AttrList } from '../../../src/utils/attr-list';
 import { adjustSlidingStart } from '../../../src/utils/discontinuities';
+import { addSliding } from '../../../src/utils/level-helper';
 import type { MediaFragment } from '../../../src/loader/fragment';
 import type {
   AudioTrackLoadedData,
@@ -475,6 +476,24 @@ describe('AudioStreamController', function () {
         },
       );
       expect(audioStreamController.tick).to.have.been.calledOnce;
+    });
+
+    it('does not shift live track details again while waiting for init PTS (#8236)', function () {
+      mainLoadedData = getLevelLoadedData(4, 7, true);
+      adjustSlidingStart(40, mainLoadedData.details);
+      audioStreamController.mainDetails = mainLoadedData.details;
+      // Live track positioned by its last update (not aligned on PTS, DISCONTINUITY, or PDT)
+      const track = tracks[0];
+      const details = getTrackLoadedData(5, 8, true).details;
+      addSliding(details, 50);
+      track.details = details;
+
+      // Live audio waiting for init PTS realigns with main when playlist start times differ
+      const frag = details.fragments[0];
+      audioStreamController.loadFragment(frag, track, frag.start);
+      expect(audioStreamController.state).to.equal(State.WAITING_INIT_PTS);
+      audioStreamController.loadFragment(frag, track, frag.start);
+      expect(details.fragments.map((f) => f.start)).to.deep.equal([50, 60, 70]);
     });
   });
 

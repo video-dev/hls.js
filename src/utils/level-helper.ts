@@ -501,42 +501,62 @@ export function adjustSliding(
   matchingStableVariantOrRendition: boolean = true,
   logger?: ILogger,
 ): number {
-  const delta =
-    newDetails.startSN + newDetails.skippedSegments - oldDetails.startSN;
+  const skippedSegments = newDetails.skippedSegments;
+  // First segment not skipped by EXT-X-SKIP (skipped segments are filled in by `mergeDetails` and already positioned)
+  const firstFragment: MediaFragment | null | undefined =
+    newDetails.fragments[skippedSegments] || newDetails.fragmentHint;
+  if (!firstFragment) {
+    return 0;
+  }
+  const delta = newDetails.startSN + skippedSegments - oldDetails.startSN;
   const oldFragments = oldDetails.fragments;
-  const advancedOrStable = delta >= 0;
-  let sliding = 0;
-  if (advancedOrStable && delta < oldFragments.length) {
-    sliding = oldFragments[delta].start;
+  // Media Sequence Numbers are only comparable between updates of the same playlist
+  const samePlaylistAdvancedOrStable =
+    matchingStableVariantOrRendition && delta >= 0;
+  let start: number;
+  if (samePlaylistAdvancedOrStable && delta < oldFragments.length) {
+    start = oldFragments[delta].start;
     logger?.log(
-      `Aligning playlists based on SN ${newDetails.startSN} (diff: ${sliding})`,
+      `Aligning playlists based on SN ${newDetails.startSN} (start: ${start})`,
     );
-  } else if (advancedOrStable && newDetails.startSN === oldDetails.endSN + 1) {
-    sliding = oldDetails.fragmentEnd;
+  } else if (
+    samePlaylistAdvancedOrStable &&
+    newDetails.startSN === oldDetails.endSN + 1
+  ) {
+    start = oldDetails.fragmentEnd;
     logger?.log(
-      `Aligning playlists based on first/last SN ${newDetails.startSN} (diff: ${sliding})`,
+      `Aligning playlists based on first/last SN ${newDetails.startSN} (start: ${start})`,
     );
-  } else if (advancedOrStable && matchingStableVariantOrRendition) {
+  } else if (samePlaylistAdvancedOrStable) {
     // align with expected position (updated playlist start sequence is past end sequence of last update)
-    sliding = oldDetails.fragmentStart + delta * newDetails.levelTargetDuration;
-  } else if (!newDetails.skippedSegments && newDetails.fragmentStart === 0) {
-    // align new start with old (playlist switch has a sequence with no overlap and should not be used for alignment)
-    sliding = oldDetails.fragmentStart;
+    start = oldDetails.fragmentStart + delta * newDetails.levelTargetDuration;
+  } else if (
+    !skippedSegments &&
+    newDetails.fragmentStart === (newDetails.appliedTimelineOffset || 0)
+  ) {
+    // Overlap with the other playlist when there is no earlier information to position new details
+    // (different variant or rendition, or an update that went back in sequence)
+    start = oldDetails.fragmentStart;
     logger?.log(
-      `Aligning playlists based on first SN ${newDetails.startSN} (diff: ${sliding})`,
+      `Aligning playlist start with ${matchingStableVariantOrRendition ? 'last update' : 'other playlist'} (start: ${start})`,
     );
   } else {
     // new details already has a sliding offset or has skipped segments
-    return sliding; // 0
+    return 0;
   }
-  addSliding(newDetails, sliding);
+  const sliding = start - firstFragment.start;
+  addSliding(newDetails, sliding, skippedSegments);
   return sliding;
 }
 
-export function addSliding(details: LevelDetails, sliding: number) {
+export function addSliding(
+  details: LevelDetails,
+  sliding: number,
+  fromIndex: number = 0,
+) {
   if (sliding) {
     const fragments = details.fragments;
-    for (let i = details.skippedSegments; i < fragments.length; i++) {
+    for (let i = fromIndex; i < fragments.length; i++) {
       fragments[i].addStart(sliding);
     }
     if (details.fragmentHint) {
