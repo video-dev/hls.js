@@ -141,6 +141,30 @@ const babelPresetEnvTargets = {
   edge: '14',
 };
 
+// Plugins run before presets, so transform-class-properties would emit `void 0`
+// for value-less TS fields. `x?:` fields keep it for hasOwnProperty compat.
+const removeTypeOnlyClassFields = {
+  visitor: {
+    Class(classPath, state) {
+      if (!/\.ts$/.test(state.filename)) {
+        return;
+      }
+      classPath.get('body.body').forEach((member) => {
+        const { node } = member;
+        if (
+          member.isClassProperty() &&
+          !node.value &&
+          !node.optional &&
+          !node.declare &&
+          !node.decorators
+        ) {
+          member.remove();
+        }
+      });
+    },
+  },
+};
+
 const babelTsWithPresetEnvTargets = ({ targets, stripConsole }) =>
   babel({
     extensions,
@@ -149,6 +173,7 @@ const babelTsWithPresetEnvTargets = ({ targets, stripConsole }) =>
     assumptions: {
       noDocumentAll: true,
       noClassCalls: true,
+      setSpreadProperties: true,
     },
     presets: [
       [
@@ -167,6 +192,7 @@ const babelTsWithPresetEnvTargets = ({ targets, stripConsole }) =>
       ],
     ],
     plugins: [
+      removeTypeOnlyClassFields,
       [
         '@babel/plugin-transform-class-properties',
         {

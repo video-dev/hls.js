@@ -9,6 +9,7 @@
     "strict": false,
     "strictNullChecks": true,
     "strictPropertyInitialization": true,
+    "useDefineForClassFields": false,
     "lib": ["dom", "es2015"],
     "outDir": "./lib/",
     "allowSyntheticDefaultImports": true,
