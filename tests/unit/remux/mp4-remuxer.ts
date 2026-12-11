@@ -264,6 +264,75 @@ describe('mp4-remuxer', function () {
       );
     });
   });
+
+  describe('remuxVideo VFR duration bounding (#8221)', function () {
+    it('does not drift video startPTS across contiguous VFR A/V segments', function () {
+      const initTime = 126000;
+      const vfrSeg0 = makeVfrVideoTrack([
+        initTime,
+        initTime + 3 * 90000,
+        initTime + 6 * 90000,
+        initTime + 9.8 * 90000,
+      ]);
+      const seg0Audio = makeAudioTrack(initTime, 469); // ~10.005s at 48kHz
+      const res0 = remuxFragment(mp4Remuxer, 0, vfrSeg0, seg0Audio, 0, 10);
+      expect(res0.video!.endPTS).to.be.closeTo(10.005, 0.01);
+
+      const vfrSeg1 = makeVfrVideoTrack([
+        initTime + 10 * 90000,
+        initTime + 11 * 90000,
+        initTime + 19.8 * 90000,
+      ]);
+      const seg1Audio = makeAudioTrack(
+        initTime + 469 * AAC_FRAME_DURATION,
+        468,
+      );
+      const res1 = remuxFragment(mp4Remuxer, 1, vfrSeg1, seg1Audio, 10, 10);
+      expect(res1.video!.startPTS).to.be.closeTo(10.005, 0.01);
+      expect(Math.abs(res1.video!.startPTS - res1.audio!.startPTS)).to.be.below(
+        0.05,
+      );
+    });
+
+    it('bounds final video sample duration using chunkMeta.duration on video-only VFR segments', function () {
+      const initTime = 126000;
+      const vfrSeg0 = makeVfrVideoTrack([
+        initTime,
+        initTime + 3 * 90000,
+        initTime + 6 * 90000,
+        initTime + 9.8 * 90000,
+      ]);
+      const noAudio = dummyTrack('audio') as DemuxedAudioTrack;
+      const res0 = remuxFragment(mp4Remuxer, 0, vfrSeg0, noAudio, 0, 10);
+      expect(res0.video!.endPTS).to.be.closeTo(10, 0.001);
+
+      const vfrSeg1 = makeVfrVideoTrack([
+        initTime + 10 * 90000,
+        initTime + 11 * 90000,
+      ]);
+      const res1 = remuxFragment(mp4Remuxer, 1, vfrSeg1, noAudio, 10, 10);
+      expect(res1.video!.startPTS).to.be.closeTo(10, 0.001);
+    });
+
+    it('does not shift the next segment forward when only estimated end duration overshoots', function () {
+      const initTime = 126000;
+      const vfrSeg0 = makeVfrVideoTrack([
+        initTime,
+        initTime + 3 * 90000,
+        initTime + 6 * 90000,
+        initTime + 9.8 * 90000,
+      ]);
+      const noAudio = dummyTrack('audio') as DemuxedAudioTrack;
+      remuxFragment(mp4Remuxer, 0, vfrSeg0, noAudio, 0, 0);
+
+      const vfrSeg1 = makeVfrVideoTrack([
+        initTime + 10 * 90000,
+        initTime + 11 * 90000,
+      ]);
+      const res1 = remuxFragment(mp4Remuxer, 1, vfrSeg1, noAudio, 10, 0);
+      expect(res1.video!.startPTS).to.be.closeTo(10, 0.001);
+    });
+  });
 });
 
 function aacTrack(
@@ -363,12 +432,27 @@ function makeAudioTrack(firstPts: number, frames: number): DemuxedAudioTrack {
   };
 }
 
+function makeVfrVideoTrack(dtsList: number[]): DemuxedVideoTrack {
+  return {
+    ...makeVideoTrack(0, 0, 0),
+    samples: dtsList.map((dts, i) => ({
+      dts,
+      pts: dts,
+      key: i === 0,
+      frame: true,
+      units: [{ data: new Uint8Array(8), type: i === 0 ? 5 : 1 }],
+      length: 8,
+    })),
+  };
+}
+
 function remuxFragment(
   remuxer: MP4Remuxer,
   sn: number,
   video: DemuxedVideoTrack,
   audio: DemuxedAudioTrack,
   timeOffset: number,
+  duration = 0,
 ) {
   return remuxer.remux(
     audio,
@@ -379,6 +463,6 @@ function remuxFragment(
     true,
     true,
     PlaylistLevelType.MAIN,
-    new ChunkMetadata(0, sn, 1, 0),
+    new ChunkMetadata(0, sn, 1, 0, -1, false, duration),
   );
 }
