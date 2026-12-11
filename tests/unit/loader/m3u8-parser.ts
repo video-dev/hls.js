@@ -1997,6 +1997,13 @@ fileSequence81641.m4s
       });
       expect(details.fragments).to.have.lengthOf(16);
       expect(details.partList).to.be.an('array').which.has.lengthOf(11);
+      // the last part of each complete segment is final; fragment hint parts are not
+      // prettier-ignore
+      expect(details.partList?.map((part) => part.final)).to.deep.equal([
+        false, false, false, true,
+        false, false, false, true,
+        false, false, false,
+      ]);
       expect(details.preloadHint).to.deep.include({
         TYPE: 'PART',
         URI: 'lowLatencySeg.m4s?segment=filePart81642.4.m4s',

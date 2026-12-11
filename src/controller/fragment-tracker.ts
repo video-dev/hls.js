@@ -240,14 +240,15 @@ export class FragmentTracker implements ComponentAPI {
     if (!fragmentEntity || (fragmentEntity.buffered && frag.gap)) {
       return;
     }
-    const isFragHint = !frag.relurl;
+    // fragment loaded by parts is partial until its final part is appended
+    const partsMissing = !frag.relurl || (!!part && !part.final);
     Object.keys(timeRanges).forEach((elementaryStream: SourceBufferName) => {
       const streamInfo = frag.elementaryStreams[elementaryStream];
       if (!streamInfo) {
         return;
       }
       const timeRange = timeRanges[elementaryStream] as TimeRanges;
-      const partial = isFragHint || streamInfo.partial === true;
+      const partial = partsMissing || streamInfo.partial === true;
       fragmentEntity.range[elementaryStream] = this.getBufferedTimes(
         frag,
         part,

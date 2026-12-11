@@ -6,10 +6,15 @@ import {
 } from '../../../src/controller/fragment-tracker';
 import { Events } from '../../../src/events';
 import Hls from '../../../src/hls';
-import { ElementaryStreamTypes, Fragment } from '../../../src/loader/fragment';
+import {
+  ElementaryStreamTypes,
+  Fragment,
+  Part,
+} from '../../../src/loader/fragment';
 import { LoadStats } from '../../../src/loader/load-stats';
 import { PlaylistLevelType } from '../../../src/types/loader';
 import { ChunkMetadata } from '../../../src/types/transmuxer';
+import { AttrList } from '../../../src/utils/attr-list';
 import { userAgentChromeVersion } from '../../../src/utils/user-agent';
 import type { MediaFragment } from '../../../src/loader/fragment';
 import type {
@@ -169,6 +174,49 @@ describe('FragmentTracker', function () {
       expect(fragmentTracker.getState(fragment)).to.equal(
         FragmentState.NOT_LOADED,
       );
+    });
+
+    it('detects a partial fragment until its final part is buffered', function () {
+      const fragment = addFragment() as MediaFragment;
+      const part = new Part(new AttrList('DURATION=0.9'), fragment, '', 0);
+      // shorter than the tracker's buffer padding
+      const finalPart = new Part(
+        new AttrList('DURATION=0.1'),
+        fragment,
+        '',
+        1,
+        part,
+      );
+      finalPart.final = true;
+
+      // assert that internally used padding is actually larger than final part's DURATION
+      expect(finalPart.duration).to.be.lessThan(
+        // eslint-disable-next-line dot-notation -- allow access private field
+        fragmentTracker['bufferPadding'],
+      );
+
+      const bufferPart = (p: Part) => {
+        hls.trigger(Events.FRAG_LOADED, {
+          ...createFragLoadedData(fragment),
+          part: p,
+        });
+        hls.trigger(
+          Events.BUFFER_APPENDED,
+          createBufferAppendedData([{ startPTS: 0, endPTS: p.end }]),
+        );
+        hls.trigger(Events.FRAG_BUFFERED, {
+          ...createFragBufferedData(fragment),
+          part: p,
+        });
+      };
+
+      bufferPart(part);
+      expect(fragmentTracker.getState(fragment)).to.equal(
+        FragmentState.PARTIAL,
+      );
+
+      bufferPart(finalPart);
+      expect(fragmentTracker.getState(fragment)).to.equal(FragmentState.OK);
     });
   });
 
