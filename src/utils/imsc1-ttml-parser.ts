@@ -177,7 +177,14 @@ function getTextContent(element, trim): string {
 }
 
 function collectText(element, trim): string {
-  return [].slice.call(element.childNodes).reduce((str, node, i) => {
+  const children = [].filter.call(
+    element.childNodes,
+    (node: Node) =>
+      node.nodeType === Node.ELEMENT_NODE ||
+      node.nodeType === Node.TEXT_NODE ||
+      node.nodeType === Node.CDATA_SECTION_NODE,
+  );
+  return children.reduce((str, node, i) => {
     if (node.nodeName === 'br' && i) {
       return str + '\n';
     }
