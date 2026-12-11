@@ -36,5 +36,14 @@ describe('text track utils', function () {
       removeCuesInRange(track, 0, 10);
       expect(track.cues.length).to.equal(0);
     });
+
+    it('should clear every cue that starts at the beginning of the range', function () {
+      track.addCue(new VTTCue(5, 6, 'Second 5'));
+      track.addCue(new VTTCue(5, 6, 'Third 5'));
+      track.addCue(new VTTCue(9, 10, 'Last 1'));
+      removeCuesInRange(track, 5, 10);
+      expect(track.cues.length).to.equal(1);
+      expect(track.cues[0].text).to.equal('First 5');
+    });
   });
 });
