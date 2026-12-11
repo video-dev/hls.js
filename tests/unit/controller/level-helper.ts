@@ -12,6 +12,10 @@ import { Level } from '../../../src/types/level';
 import { PlaylistLevelType } from '../../../src/types/loader';
 import { AttrList } from '../../../src/utils/attr-list';
 import {
+  adjustSlidingStart,
+  alignStream,
+} from '../../../src/utils/discontinuities';
+import {
   addSliding,
   adjustSliding,
   computeReloadInterval,
@@ -38,6 +42,29 @@ type HlsTestable = Omit<Hls, 'networkControllers' | 'coreComponents'> & {
   coreComponents: ComponentAPI[];
   networkControllers: NetworkComponentAPI[];
 };
+
+// Hls instance with only the main and audio stream controllers (and latency controller) running
+function createStreamControllerTestHls(): HlsTestable {
+  const hls = new Hls({
+    // debug: true,
+  }) as unknown as HlsTestable;
+  for (let i = hls.networkControllers.length; i--; ) {
+    const component = hls.networkControllers[i];
+    if (
+      component !== (hls as any).streamController &&
+      !(component instanceof AudioStreamController)
+    ) {
+      component.destroy();
+      hls.networkControllers.splice(i, 1);
+    }
+  }
+  hls.coreComponents.forEach(
+    (component) =>
+      component !== (hls as any).latencyController && component.destroy(),
+  );
+  hls.coreComponents.length = 0;
+  return hls;
+}
 
 const generatePlaylist = (sequenceNumbers, offset = 0, duration = 5) => {
   const playlist = new LevelDetails('');
@@ -204,9 +231,117 @@ describe('LevelHelper Tests', function () {
       const actual = newPlaylist.fragments.map((f) => f.start);
       expect(actual).to.deep.equal([15, 20, 25]);
     });
+
+    it('aligns playlists with fragments already offset by timelineOffset', function () {
+      const timelineOffset = 100;
+      const oldPlaylist = generatePlaylist([1, 2, 3], timelineOffset);
+      const newPlaylist = generatePlaylist([3, 4, 5], timelineOffset);
+      adjustSliding(oldPlaylist, newPlaylist);
+      const actual = newPlaylist.fragments.map((f) => f.start);
+      expect(actual).to.deep.equal([110, 115, 120]);
+    });
+
+    it('does not use media sequence numbers to align a different playlist', function () {
+      // SN 3 is at 12 in the other playlist, but sequence numbers are not comparable across playlists
+      const otherPlaylist = generatePlaylist([1, 2, 3], 2);
+      const newPlaylist = generatePlaylist([3, 4, 5]);
+      adjustSliding(otherPlaylist, newPlaylist, false);
+      const actual = newPlaylist.fragments.map((f) => f.start);
+      expect(actual).to.deep.equal([2, 7, 12]);
+      expect(newPlaylist.alignedSliding).to.be.false;
+    });
+
+    it('does not move a positioned playlist when aligning with a different playlist', function () {
+      const otherPlaylist = generatePlaylist([1, 2, 3], 2);
+      const newPlaylist = generatePlaylist([3, 4, 5], 10);
+      expect(adjustSliding(otherPlaylist, newPlaylist, false)).to.equal(0);
+      const actual = newPlaylist.fragments.map((f) => f.start);
+      expect(actual).to.deep.equal([10, 15, 20]);
+    });
+
+    it('overlaps a positioned playlist that does not overlap a different playlist', function () {
+      const otherPlaylist = generatePlaylist([1, 2, 3], 2);
+      const newPlaylist = generatePlaylist([3, 4, 5], 100);
+      adjustSliding(otherPlaylist, newPlaylist, false);
+      const actual = newPlaylist.fragments.map((f) => f.start);
+      expect(actual).to.deep.equal([2, 7, 12]);
+    });
+
+    it('overlaps a playlist offset by timelineOffset with a different playlist', function () {
+      const otherPlaylist = generatePlaylist([1, 2, 3], 102);
+      const newPlaylist = generatePlaylist([3, 4, 5], 100);
+      newPlaylist.appliedTimelineOffset = 100;
+      adjustSliding(otherPlaylist, newPlaylist, false);
+      const actual = newPlaylist.fragments.map((f) => f.start);
+      expect(actual).to.deep.equal([102, 107, 112]);
+    });
+  });
+
+  describe('alignStream', function () {
+    it('does not add sliding twice when aligning with main after the last loaded rendition (#8236)', function () {
+      const lastLoadedRendition = generatePlaylist([3, 4, 5], 10);
+      const mainPlaylist = generatePlaylist([3, 4, 5], 10);
+      const newPlaylist = generatePlaylist([4, 5, 6]);
+      alignStream(lastLoadedRendition, newPlaylist, logger);
+      expect(newPlaylist.fragmentStart).to.equal(10);
+      alignStream(mainPlaylist, newPlaylist, logger);
+      const actual = newPlaylist.fragments.map((f) => f.start);
+      expect(actual).to.deep.equal([10, 15, 20]);
+    });
+
+    it('keeps the position from the last update when aligning a refreshed playlist with main (#8236)', function () {
+      // mergeDetails positions the refresh using the last update of the same playlist
+      const lastUpdate = generatePlaylist([1, 2, 3], 2);
+      const mainPlaylist = generatePlaylist([2, 3, 4], 5);
+      const newPlaylist = generatePlaylist([2, 3, 4]);
+      mergeDetails(lastUpdate, newPlaylist, logger);
+      expect(newPlaylist.fragmentStart).to.equal(7);
+      alignStream(mainPlaylist, newPlaylist, logger);
+      const actual = newPlaylist.fragments.map((f) => f.start);
+      expect(actual).to.deep.equal([7, 12, 17]);
+    });
   });
 
   describe('mergeDetails', function () {
+    it('does not shift segments filled in from the last update when merging a delta playlist without PTS', function () {
+      const playlist = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=36
+#EXT-X-MEDIA-SEQUENCE:0
+#EXTINF:6,
+fileSequence0.ts
+#EXTINF:6,
+fileSequence1.ts
+#EXTINF:6,
+fileSequence2.ts
+#EXTINF:6,
+fileSequence3.ts
+#EXTINF:6,
+fileSequence4.ts`;
+      const deltaUpdate = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=36
+#EXT-X-MEDIA-SEQUENCE:1
+#EXT-X-SKIP:SKIPPED-SEGMENTS=2
+#EXTINF:6,
+fileSequence3.ts
+#EXTINF:6,
+fileSequence4.ts
+#EXTINF:6,
+fileSequence5.ts`;
+      const details1 = parseLevelPlaylist(playlist);
+      // Last update positioned at 10s
+      addSliding(details1, 10);
+      const details2 = parseLevelPlaylist(deltaUpdate);
+      mergeDetails(details1, details2, logger);
+      expect(details2.playlistParsingError).to.be.null;
+      expect(details2.alignedSliding).to.be.false;
+      const actual = details2.fragments.map((f) => f.start);
+      expect(actual).to.deep.equal([16, 22, 28, 34, 40]);
+    });
+
     it('transfers start times where segments overlap, and extrapolates the start of any new segment', function () {
       const oldPlaylist = generatePlaylist([1, 2, 3, 4]); // start times: 0, 5, 10, 15
       const newPlaylist = generatePlaylist([2, 3, 4, 5]);
@@ -1453,7 +1588,7 @@ fileSequence5.ts
 #EXTINF:6,
 fileSequence6.ts`;
       const details = parseLevelPlaylist(playlist);
-      addSliding(details, 10);
+      adjustSlidingStart(10, details);
       expect(details.fragmentStart).to.equal(10);
       mergeDetails(details, details, logger);
       expect(details.fragmentStart).to.equal(10);
@@ -1749,24 +1884,7 @@ audio_5441.m4s`;
     let audioDetails2: LevelDetails;
 
     beforeEach(function () {
-      hls = new Hls({
-        // debug: true,
-      }) as unknown as HlsTestable;
-      for (let i = hls.networkControllers.length; i--; ) {
-        const component = hls.networkControllers[i];
-        if (
-          component !== (hls as any).streamController &&
-          !(component instanceof AudioStreamController)
-        ) {
-          component.destroy();
-          hls.networkControllers.splice(i, 1);
-        }
-      }
-      hls.coreComponents.forEach(
-        (component) =>
-          component !== (hls as any).latencyController && component.destroy(),
-      );
-      hls.coreComponents.length = 0;
+      hls = createStreamControllerTestHls();
 
       mainDetails1 = parseLevelPlaylist(
         mainPlaylist_01,
@@ -1910,6 +2028,158 @@ audio_5441.m4s`;
 
       expect(mainDetails2.playlistParsingError).to.be.null;
       expect(audioDetails2.playlistParsingError).to.be.null;
+    });
+  });
+
+  describe('live alternate audio alignment without PDT or discontinuities (#8236)', function () {
+    // Live sliding window of three 2s segments (no PROGRAM-DATE-TIME or DISCONTINUITY tags)
+    const livePlaylist = (startSN: number, name: string) => {
+      let m3u8 = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:${startSN}`;
+      for (let sn = startSN; sn < startSN + 3; sn++) {
+        m3u8 += `\n#EXTINF:2.000,\n${name}/${sn}.ts`;
+      }
+      return m3u8;
+    };
+    const starts = (details: LevelDetails) =>
+      details.fragments.map((f) => f.start);
+
+    let hls: HlsTestable;
+    let levelInfo: Level;
+    let audioTracks: MediaPlaylist[];
+    let mainDetails: LevelDetails | undefined;
+    let audioDetails: (LevelDetails | undefined)[];
+
+    beforeEach(function () {
+      hls = createStreamControllerTestHls();
+
+      levelInfo = new Level({
+        attrs: new AttrList({}),
+        bitrate: 0,
+        name: '',
+        url: '',
+      });
+      audioTracks = ['fr', 'en'].map((name, id) => ({
+        attrs: new AttrList({}) as MediaAttributes,
+        autoselect: true,
+        bitrate: 0,
+        default: id === 0,
+        forced: false,
+        groupId: 'aud',
+        id,
+        name,
+        type: 'AUDIO' as AudioPlaylistType,
+        url: '',
+      }));
+      mainDetails = undefined;
+      audioDetails = [];
+
+      hls.trigger(Events.MANIFEST_PARSED, {
+        levels: [levelInfo],
+        audioTracks,
+        iframeVariants: [],
+        subtitleTracks: [],
+        sessionData: null,
+        sessionKeys: null,
+        firstLevel: 0,
+        stats: new LoadStats(),
+        audio: true,
+        video: true,
+        altAudio: true,
+      });
+      hls.trigger(Events.AUDIO_TRACKS_UPDATED, { audioTracks });
+    });
+
+    afterEach(function () {
+      hls.destroy();
+    });
+
+    // Main playlist update (merged with the last update like LevelController does before LEVEL_LOADED)
+    function loadMain(startSN: number): LevelDetails {
+      const details = parseLevelPlaylist(
+        livePlaylist(startSN, 'video'),
+        'http://example.com/video.m3u8',
+      );
+      if (mainDetails) {
+        mergeDetails(mainDetails, details, logger);
+      }
+      mainDetails = details;
+      hls.trigger(Events.LEVEL_LOADED, {
+        details,
+        levelInfo,
+        level: 0,
+        id: 0,
+        stats: new LoadStats(),
+        networkDetails: new Response('ok'),
+        deliveryDirectives: null,
+      });
+      return details;
+    }
+
+    // Audio playlist update (merged with the track's last update like AudioTrackController does before AUDIO_TRACK_LOADED)
+    function loadAudio(
+      id: number,
+      startSN: number,
+      mergeWithLastUpdate: boolean = true,
+    ): LevelDetails {
+      const track = audioTracks[id];
+      const details = parseLevelPlaylist(
+        livePlaylist(startSN, track.name),
+        `http://example.com/${track.name}.m3u8`,
+        PlaylistLevelType.AUDIO,
+      );
+      const lastDetails = audioDetails[id];
+      if (lastDetails && mergeWithLastUpdate) {
+        mergeDetails(lastDetails, details, logger);
+      }
+      audioDetails[id] = details;
+      hls.trigger(Events.AUDIO_TRACK_LOADED, {
+        details,
+        track,
+        id,
+        groupId: 'aud',
+        stats: new LoadStats(),
+        networkDetails: new Response('ok'),
+        deliveryDirectives: null,
+      });
+      return details;
+    }
+
+    // Start on track 0, switch to track 1, and stay on track 1 longer than the live window.
+    // Track 1 updates have no PTS (no segments loaded) and must stay aligned with main.
+    function switchAwayAndWait() {
+      loadMain(0);
+      expect(starts(loadAudio(0, 0)), 'fr [0-2]').to.deep.equal([0, 2, 4]);
+      for (let sn = 1; sn <= 4; sn++) {
+        const mainStarts = starts(loadMain(sn));
+        expect(starts(loadAudio(1, sn)), `en [${sn}-${sn + 2}]`).to.deep.equal(
+          mainStarts,
+        );
+      }
+    }
+
+    // AudioTrackController merges with the track's last update before AUDIO_TRACK_LOADED.
+    // The issue's log shows alignment without it (alignPlaylists aligning with the last loaded track).
+    it(`aligns a previously selected track once when switching back to last update merged`, function () {
+      switchAwayAndWait();
+
+      const details = loadAudio(0, 4, true);
+      expect(starts(details), 'fr [4-6]').to.deep.equal([8, 10, 12]);
+
+      loadMain(5);
+      expect(starts(loadAudio(0, 5)), 'fr [5-7]').to.deep.equal([10, 12, 14]);
+    });
+
+    it(`aligns a previously selected track once when switching back to unmerged update`, function () {
+      switchAwayAndWait();
+
+      const details = loadAudio(0, 4, false);
+      expect(starts(details), 'fr [4-6]').to.deep.equal([8, 10, 12]);
+
+      loadMain(5);
+      expect(starts(loadAudio(0, 5)), 'fr [5-7]').to.deep.equal([10, 12, 14]);
     });
   });
 

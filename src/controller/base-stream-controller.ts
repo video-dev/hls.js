@@ -2017,7 +2017,8 @@ export default class BaseStreamController
     const slidingStart = details.fragmentStart;
     const firstLevelLoad = !previousDetails;
     const aligned = details.alignedSliding && Number.isFinite(slidingStart);
-    if (firstLevelLoad || (!aligned && !slidingStart)) {
+    const positioned = slidingStart !== (details.appliedTimelineOffset || 0);
+    if (firstLevelLoad || (!aligned && !positioned)) {
       alignStream(switchDetails, details, this);
       const alignedSlidingStart = details.fragmentStart;
       this.log(
