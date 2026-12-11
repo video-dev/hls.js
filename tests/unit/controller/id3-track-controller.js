@@ -139,6 +139,53 @@ describe('ID3TrackController', function () {
       expect(retainedCues('video')[0].endTime).to.equal(Infinity);
     });
 
+    it('ends a cue parsed before a later cue at the start of the later cue', function () {
+      parseSamples([metadataSample(3, Infinity)]);
+      parseSamples([metadataSample(1, Infinity)]);
+      const cues = trackCues();
+      expect(cues[0].endTime).to.equal(3);
+      expect(cues[1].endTime).to.equal(Infinity);
+    });
+
+    it('ends the previous cue at the start of a cue parsed between it and the next cue', function () {
+      parseSamples([metadataSample(1, Infinity)]);
+      parseSamples([metadataSample(3, Infinity)]);
+      parseSamples([metadataSample(2, Infinity)]);
+      expect(trackCues().map((cue) => cue.endTime)).to.deep.equal([
+        2,
+        3,
+        Infinity,
+      ]);
+    });
+
+    it('ends every cue of the previous tag at the start of a cue parsed between tags', function () {
+      parseSamples([
+        metadataSample(1, Infinity, MetadataSchema.audioId3, txxxTag('a')),
+        metadataSample(1, Infinity, MetadataSchema.audioId3, txxxTag('b')),
+      ]);
+      parseSamples([metadataSample(3, Infinity)]);
+      parseSamples([metadataSample(2, Infinity)]);
+      const cues = trackCues();
+      expect(cues[0].endTime).to.equal(2);
+      expect(cues[1].endTime).to.equal(2);
+    });
+
+    it('does not end a cue at the start of a cue of another type parsed between cues', function () {
+      parseSamples([metadataSample(1, Infinity)]);
+      parseSamples([metadataSample(3, Infinity)]);
+      parseSamples([metadataSample(2, Infinity, MetadataSchema.emsg)]);
+      const cues = trackCues();
+      expect(cues[0].endTime).to.equal(3);
+      expect(cues[1].endTime).to.equal(Infinity);
+    });
+
+    it('does not end a cue with a known duration at the start of a cue parsed inside it', function () {
+      parseSamples([metadataSample(1, 5)]);
+      parseSamples([metadataSample(10, Infinity)]);
+      parseSamples([metadataSample(3, Infinity)]);
+      expect(trackCues()[0].endTime).to.equal(6);
+    });
+
     it('skips a cue matching one already added at the same time', function () {
       parseSamples([metadataSample(1, 1), metadataSample(2, 1)]);
       parseSamples([metadataSample(2, 1), metadataSample(3, 1)]);

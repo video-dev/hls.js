@@ -105,6 +105,43 @@ const MAX_CUE_ENDTIME = (() => {
   return Number.POSITIVE_INFINITY;
 })();
 
+function getNextCueStartTime(
+  cues: TextTrackCue[],
+  index: number,
+  startTime: number,
+  type: string,
+): number {
+  for (let i = index; i < cues.length; i++) {
+    const cue = cues[i] as any;
+    if (cue.startTime > startTime && cue.type === type) {
+      return cue.startTime;
+    }
+  }
+  return MAX_CUE_ENDTIME;
+}
+
+function endPreviousCues(
+  cues: TextTrackCue[],
+  index: number,
+  startTime: number,
+  type: string,
+  nextStartTime: number,
+) {
+  let previousStartTime = -Infinity;
+  for (let i = index; i--; ) {
+    const cue = cues[i] as any;
+    if (cue.startTime < previousStartTime) {
+      return;
+    }
+    if (cue.type === type) {
+      previousStartTime = cue.startTime;
+      if (cue.endTime === nextStartTime) {
+        cue.endTime = startTime;
+      }
+    }
+  }
+}
+
 export class ID3TrackController implements ComponentAPI {
   private hls: Hls | null;
   private id3Track: HTMLTrackElement | null = null;
@@ -283,14 +320,19 @@ export class ID3TrackController implements ComponentAPI {
         const frame = frames[j];
         // Safari doesn't put the timestamp frame in the TextTrack
         if (!isId3TimestampFrame(frame)) {
-          // add a bounds to any unbounded cues
-          this.updateId3CueEnds(cues, startTime, type);
           const index = getFirstCueIndexFromTime(cues, startTime);
           if (!hasMatchingCue(cues, index, startTime, type, frame)) {
+            const nextStartTime = getNextCueStartTime(
+              cues,
+              index,
+              startTime,
+              type,
+            );
+            endPreviousCues(cues, index, startTime, type, nextStartTime);
             const cue = createCueWithDataFields(
               Cue,
               startTime,
-              endTime,
+              endTime === MAX_CUE_ENDTIME ? nextStartTime : endTime,
               frame,
               type,
             );
@@ -300,23 +342,6 @@ export class ID3TrackController implements ComponentAPI {
             }
           }
         }
-      }
-    }
-  }
-
-  private updateId3CueEnds(
-    cues: TextTrackCue[],
-    startTime: number,
-    type: MetadataSchema,
-  ) {
-    for (let i = cues.length; i--; ) {
-      const cue = cues[i] as any;
-      if (
-        cue.type === type &&
-        cue.startTime < startTime &&
-        cue.endTime === MAX_CUE_ENDTIME
-      ) {
-        cue.endTime = startTime;
       }
     }
   }
