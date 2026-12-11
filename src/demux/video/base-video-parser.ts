@@ -13,6 +13,17 @@ const ANNEX_B_START_CODE_MARKER = 0x01;
 const MIN_START_CODE_ZERO_RUN = 2;
 const MAX_START_CODE_ZERO_RUN = 3;
 const NAL_UNIT_TYPE_PENDING = -1;
+const RECENT_PTS_COUNT = 8;
+
+function hasRecentPts(samples: VideoSample[], pts: number): boolean {
+  const start = Math.max(0, samples.length - RECENT_PTS_COUNT);
+  for (let i = samples.length - 1; i >= start; i--) {
+    if (samples[i].pts === pts) {
+      return true;
+    }
+  }
+  return false;
+}
 
 abstract class BaseVideoParser {
   protected VideoSample: ParsedVideoSample | null = null;
@@ -53,10 +64,10 @@ abstract class BaseVideoParser {
     videoTrack: DemuxedVideoTrack,
   ) {
     if (VideoSample.units.length && VideoSample.frame) {
+      const samples = videoTrack.samples;
+      const nbSamples = samples.length;
       // if sample does not have PTS/DTS, patch with last sample PTS/DTS
       if (VideoSample.pts === undefined) {
-        const samples = videoTrack.samples;
-        const nbSamples = samples.length;
         if (nbSamples) {
           const lastSample = samples[nbSamples - 1];
           VideoSample.pts = lastSample.pts;
@@ -67,7 +78,14 @@ abstract class BaseVideoParser {
           return;
         }
       }
-      videoTrack.samples.push(VideoSample as VideoSample);
+      // On a repeated PTS, MSE evicts the earlier frame and the frames that
+      // depend on it up to the next keyframe.
+      let pts = VideoSample.pts;
+      while (hasRecentPts(samples, pts)) {
+        pts++;
+      }
+      VideoSample.pts = pts;
+      samples.push(VideoSample as VideoSample);
     }
   }
 
