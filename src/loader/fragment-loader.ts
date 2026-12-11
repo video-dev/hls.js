@@ -100,6 +100,7 @@ export default class FragmentLoader {
       // Assign frag stats to the loader's stats reference
       loader.stats.retry = frag.stats.retry;
       frag.stats = loader.stats;
+      let cancelProgressGate: (() => void) | undefined;
       const callbacks: LoaderCallbacks<FragmentLoaderContext> = {
         onSuccess: (response, stats, context, networkDetails) => {
           this.resetLoader(frag, loader);
@@ -119,6 +120,7 @@ export default class FragmentLoader {
           });
         },
         onError: (response, context, networkDetails, stats) => {
+          cancelProgressGate?.();
           this.resetLoader(frag, loader);
           reject(
             new LoadError({
@@ -134,6 +136,7 @@ export default class FragmentLoader {
           );
         },
         onAbort: (stats, context, networkDetails) => {
+          cancelProgressGate?.();
           this.resetLoader(frag, loader);
           reject(
             new LoadError({
@@ -148,6 +151,7 @@ export default class FragmentLoader {
           );
         },
         onTimeout: (stats, context, networkDetails) => {
+          cancelProgressGate?.();
           this.resetLoader(frag, loader);
           reject(
             new LoadError({
@@ -163,7 +167,15 @@ export default class FragmentLoader {
         },
       };
       if (onProgress) {
-        const onProgressGated = this.gateProgress(onProgress, progressGate);
+        let cancelled = false;
+        const onProgressGated = this.gateProgress(
+          onProgress,
+          progressGate,
+          () => cancelled,
+        );
+        cancelProgressGate = () => {
+          cancelled = true;
+        };
 
         callbacks.onProgress = (stats, context, data, networkDetails) =>
           onProgressGated({
@@ -186,6 +198,7 @@ export default class FragmentLoader {
   private gateProgress(
     onProgress: FragmentLoadProgressCallback,
     progressGate?: Promise<void>,
+    isCancelled?: () => boolean,
   ): FragmentLoadProgressCallback {
     let handleChunk = onProgress;
     if (progressGate) {
@@ -194,11 +207,18 @@ export default class FragmentLoader {
       progressGate
         .then(() => {
           gateDone = true;
-          pendingChunks.forEach((chunk) => onProgress(chunk));
+          if (!isCancelled?.()) {
+            pendingChunks.forEach((chunk) => onProgress(chunk));
+          }
           pendingChunks.length = 0;
         })
-        .catch(() => {});
+        .catch(() => {
+          pendingChunks.length = 0;
+        });
       handleChunk = (data) => {
+        if (isCancelled?.()) {
+          return;
+        }
         if (gateDone) {
           onProgress(data);
         } else {

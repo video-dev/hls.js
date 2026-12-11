@@ -202,6 +202,51 @@ describe('FragmentLoader tests', function () {
       });
   });
 
+  it('discards buffered progress chunks when load aborts before progressGate resolves', function () {
+    const onProgress = sinon.spy();
+    let resolveGate!: () => void;
+    const progressGate = new Promise<void>((res) => {
+      resolveGate = res;
+    });
+    const fragmentLoaderPrivates = fragmentLoader as any;
+    const chunk = new ArrayBuffer(4);
+
+    const loadPromise = fragmentLoader.load(
+      frag,
+      false,
+      onProgress,
+      progressGate,
+    );
+
+    fragmentLoaderPrivates.loader.callbacks.onProgress(
+      stats,
+      context,
+      chunk,
+      networkDetails,
+    );
+    expect(onProgress).to.not.have.been.called;
+
+    fragmentLoaderPrivates.loader.callbacks.onAbort(
+      stats,
+      context,
+      networkDetails,
+    );
+
+    return loadPromise
+      .then(
+        () => {
+          throw new Error('Expected aborted load to reject');
+        },
+        () => {
+          resolveGate();
+          return Promise.resolve().then(() => Promise.resolve());
+        },
+      )
+      .then(() => {
+        expect(onProgress).to.not.have.been.called;
+      });
+  });
+
   it('forwards progress callbacks immediately after progressGate resolves', function () {
     response = { data: new Uint8Array(4) };
     const onProgress = sinon.spy();
