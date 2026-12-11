@@ -7,7 +7,10 @@ import {
 import { MetadataSchema } from '../types/demuxer';
 import { hexToArrayBuffer } from '../utils/hex';
 import { stringify } from '../utils/safe-json-stringify';
-import { createTrackNode, removeCuesInRange } from '../utils/texttrack-utils';
+import {
+  createTrackNode,
+  getFirstCueIndexFromTime,
+} from '../utils/texttrack-utils';
 import type { MediaFragment } from '../hls';
 import type Hls from '../hls';
 import type { DateRange } from '../loader/date-range';
@@ -58,6 +61,14 @@ function createCueWithDataFields(
   return cue;
 }
 
+function insertCueInOrder(cues: TextTrackCue[], cue: TextTrackCue) {
+  let i = cues.length;
+  while (i && cues[i - 1].startTime > cue.startTime) {
+    i--;
+  }
+  cues.splice(i, 0, cue);
+}
+
 // VTTCue latest draft allows an infinite duration, fallback
 // to MAX_VALUE if necessary
 const MAX_CUE_ENDTIME = (() => {
@@ -73,6 +84,7 @@ const MAX_CUE_ENDTIME = (() => {
 export class ID3TrackController implements ComponentAPI {
   private hls: Hls | null;
   private id3Track: HTMLTrackElement | null = null;
+  private id3Cues: TextTrackCue[] = [];
   private media: HTMLMediaElement | null = null;
   private dateRangeCuesAppended: Record<
     string,
@@ -83,7 +95,6 @@ export class ID3TrackController implements ComponentAPI {
       }
     | undefined
   > = {};
-  private removeCues: boolean = true;
   private assetCue?: VTTCue | TextTrackCue;
 
   constructor(hls) {
@@ -94,6 +105,7 @@ export class ID3TrackController implements ComponentAPI {
   public destroy() {
     this._unregisterListeners();
     this.id3Track = null;
+    this.id3Cues = [];
     this.media = null;
     this.dateRangeCuesAppended = {};
     // @ts-ignore
@@ -163,6 +175,7 @@ export class ID3TrackController implements ComponentAPI {
       this.id3Track.remove();
       this.id3Track = null;
     }
+    this.id3Cues = [];
     this.dateRangeCuesAppended = {};
   }
 
@@ -236,6 +249,7 @@ export class ID3TrackController implements ComponentAPI {
           );
           if (cue) {
             this.id3Track.track.addCue(cue);
+            insertCueInOrder(this.id3Cues, cue);
           }
         }
       }
@@ -243,17 +257,15 @@ export class ID3TrackController implements ComponentAPI {
   }
 
   private updateId3CueEnds(startTime: number, type: MetadataSchema) {
-    const cues = this.id3Track?.track.cues;
-    if (cues) {
-      for (let i = cues.length; i--; ) {
-        const cue = cues[i] as any;
-        if (
-          cue.type === type &&
-          cue.startTime < startTime &&
-          cue.endTime === MAX_CUE_ENDTIME
-        ) {
-          cue.endTime = startTime;
-        }
+    const cues = this.id3Cues;
+    for (let i = cues.length; i--; ) {
+      const cue = cues[i] as any;
+      if (
+        cue.type === type &&
+        cue.startTime < startTime &&
+        cue.endTime === MAX_CUE_ENDTIME
+      ) {
+        cue.endTime = startTime;
       }
     }
   }
@@ -262,32 +274,34 @@ export class ID3TrackController implements ComponentAPI {
     event: Events.BUFFER_FLUSHING,
     { startOffset, endOffset, type }: BufferFlushingData,
   ) {
-    const { id3Track, hls } = this;
-    if (!hls) {
+    const { hls, id3Cues } = this;
+    if (!hls || !id3Cues.length) {
       return;
     }
-
-    const {
-      config: { enableEmsgMetadataCues, enableID3MetadataCues },
-    } = hls;
-    if (id3Track && (enableEmsgMetadataCues || enableID3MetadataCues)) {
-      let predicate;
-
-      if (type === 'audio') {
-        predicate = (cue) =>
-          (cue as any).type === MetadataSchema.audioId3 &&
-          enableID3MetadataCues;
-      } else if (type === 'video') {
-        predicate = (cue) =>
-          (cue as any).type === MetadataSchema.emsg && enableEmsgMetadataCues;
-      } else {
-        predicate = (cue) =>
-          ((cue as any).type === MetadataSchema.audioId3 &&
-            enableID3MetadataCues) ||
-          ((cue as any).type === MetadataSchema.emsg && enableEmsgMetadataCues);
-      }
-      removeCuesInRange(id3Track.track, startOffset, endOffset, predicate);
+    const { enableEmsgMetadataCues, enableID3MetadataCues } = hls.config;
+    const removeId3 = enableID3MetadataCues && type !== 'video';
+    const removeEmsg = enableEmsgMetadataCues && type !== 'audio';
+    if (!removeId3 && !removeEmsg) {
+      return;
     }
+    // Remove cues in range from the track and release them in one pass,
+    // moving kept cues down and splicing out the released ones once
+    let kept = getFirstCueIndexFromTime(id3Cues, startOffset);
+    let i = kept;
+    for (; i < id3Cues.length && id3Cues[i].startTime <= endOffset; i++) {
+      const cue = id3Cues[i];
+      const cueType = (cue as any).type;
+      if (
+        cue.endTime <= endOffset &&
+        ((removeId3 && cueType === MetadataSchema.audioId3) ||
+          (removeEmsg && cueType === MetadataSchema.emsg))
+      ) {
+        cue.track?.removeCue(cue);
+      } else {
+        id3Cues[kept++] = cue;
+      }
+    }
+    id3Cues.splice(kept, i - kept);
   }
 
   private onLevelUpdated(
