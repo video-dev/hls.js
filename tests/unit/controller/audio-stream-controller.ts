@@ -19,6 +19,7 @@ import { Level } from '../../../src/types/level';
 import { PlaylistLevelType } from '../../../src/types/loader';
 import { AttrList } from '../../../src/utils/attr-list';
 import { adjustSlidingStart } from '../../../src/utils/discontinuities';
+import { addSliding } from '../../../src/utils/level-helper';
 import type { MediaFragment } from '../../../src/loader/fragment';
 import type {
   AudioTrackLoadedData,
@@ -475,6 +476,73 @@ describe('AudioStreamController', function () {
         },
       );
       expect(audioStreamController.tick).to.have.been.calledOnce;
+    });
+
+    it('realigns a live track positioned outside of main with main (#8236)', function () {
+      audioStreamController.levels = tracks;
+      mainLoadedData = getLevelLoadedData(4, 7, true);
+      adjustSlidingStart(40, mainLoadedData.details);
+      audioStreamController.mainDetails = mainLoadedData.details;
+      tracks[0].details = getTrackLoadedData(0, 3, true).details;
+      // Refresh positioned far outside of main by its own (stale) history
+      trackLoadedData = getTrackLoadedData(4, 7, true);
+      addSliding(trackLoadedData.details, 1000);
+
+      audioStreamController.onAudioTrackLoaded(
+        Events.AUDIO_TRACK_LOADED,
+        trackLoadedData,
+      );
+
+      expect(
+        trackLoadedData.details.fragments.map((f) => f.start),
+      ).to.deep.equal([40, 50, 60]);
+    });
+
+    it('aligns an unpositioned live track offset by timelineOffset with the last loaded track', function () {
+      const timelineOffset = 100;
+      audioStreamController.levels = tracks;
+      mainLoadedData = getLevelLoadedData(4, 7, true);
+      adjustSlidingStart(40 + timelineOffset, mainLoadedData.details);
+      audioStreamController.mainDetails = mainLoadedData.details;
+      // Last loaded track, positioned from its own media timestamps
+      const lastTrackDetails = getTrackLoadedData(4, 7, true).details;
+      addSliding(lastTrackDetails, 50 + timelineOffset);
+      tracks[1].details = lastTrackDetails;
+      (
+        audioStreamController as unknown as { levelLastLoaded: Level }
+      ).levelLastLoaded = tracks[1];
+      // Switch back to a track with details from the last time it was selected
+      tracks[0].details = getTrackLoadedData(0, 3, true).details;
+      trackLoadedData = getTrackLoadedData(4, 7, true);
+      addSliding(trackLoadedData.details, timelineOffset);
+      trackLoadedData.details.appliedTimelineOffset = timelineOffset;
+
+      audioStreamController.onAudioTrackLoaded(
+        Events.AUDIO_TRACK_LOADED,
+        trackLoadedData,
+      );
+
+      expect(
+        trackLoadedData.details.fragments.map((f) => f.start),
+      ).to.deep.equal([150, 160, 170]);
+    });
+
+    it('does not shift live track details again while waiting for init PTS (#8236)', function () {
+      mainLoadedData = getLevelLoadedData(4, 7, true);
+      adjustSlidingStart(40, mainLoadedData.details);
+      audioStreamController.mainDetails = mainLoadedData.details;
+      // Live track positioned by its last update (not aligned on PTS, DISCONTINUITY, or PDT)
+      const track = tracks[0];
+      const details = getTrackLoadedData(5, 8, true).details;
+      addSliding(details, 50);
+      track.details = details;
+
+      // Live audio waiting for init PTS realigns with main when playlist start times differ
+      const frag = details.fragments[0];
+      audioStreamController.loadFragment(frag, track, frag.start);
+      expect(audioStreamController.state).to.equal(State.WAITING_INIT_PTS);
+      audioStreamController.loadFragment(frag, track, frag.start);
+      expect(details.fragments.map((f) => f.start)).to.deep.equal([50, 60, 70]);
     });
   });
 

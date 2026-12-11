@@ -1,4 +1,4 @@
-import { adjustSliding } from './level-helper';
+import { addSliding, adjustSliding } from './level-helper';
 import type { ILogger } from './logger';
 import type { Fragment } from '../loader/fragment';
 import type { LevelDetails } from '../loader/level-details';
@@ -30,21 +30,8 @@ export function shouldAlignOnDiscontinuities(
   return false;
 }
 
-function adjustFragmentStart(frag: Fragment, sliding: number) {
-  const start = frag.start + sliding;
-  frag.setStart(start);
-}
-
 export function adjustSlidingStart(sliding: number, details: LevelDetails) {
-  // Update segments
-  const fragments = details.fragments;
-  for (let i = 0, len = fragments.length; i < len; i++) {
-    adjustFragmentStart(fragments[i], sliding);
-  }
-  // Update LL-HLS parts at the end of the playlist
-  if (details.fragmentHint) {
-    adjustFragmentStart(details.fragmentHint, sliding);
-  }
+  addSliding(details, sliding);
   details.alignedSliding = true;
 }
 
@@ -73,9 +60,10 @@ export function alignStream(
     alignMediaPlaylistByPDT(details, switchDetails, logger);
   }
   if (!details.alignedSliding && !details.skippedSegments) {
-    // Try to align on sn so that we pick a better start fragment.
-    // Do not perform this on playlists with delta updates as this is only to align levels on switch
-    // and adjustSliding only adjusts fragments after skippedSegments.
+    // Overlap with switchDetails when nothing else has positioned details, or when they do not overlap at all.
+    // Media Sequence Numbers are not comparable across different playlists, so they are not used to align
+    // variants or renditions.
+    // Delta updates are not aligned here; mergeDetails positions them using the last update.
     adjustSliding(switchDetails, details, false, logger);
   }
 }
