@@ -576,13 +576,52 @@ export class FragmentTracker implements ComponentAPI {
         bytesFreed += bytes;
         evictEnd = Math.max(evictEnd, frag.end);
         if (bytesFreed >= bytesNeeded) {
-          return evictEnd;
+          return this.capEvictEndAtPlayingStartDTS(
+            beforePosition,
+            levelType,
+            evictEnd,
+          );
         }
       }
     }
 
     // Not enough to fully cover bytesNeeded, return what we have
-    return evictEnd > 0 ? evictEnd : 0;
+    if (!(evictEnd > 0)) {
+      return 0;
+    }
+    return this.capEvictEndAtPlayingStartDTS(
+      beforePosition,
+      levelType,
+      evictEnd,
+    );
+  }
+
+  // frag.end is a PTS. Some MSE engines select SourceBuffer.remove() samples
+  // by DTS with an exclusive end (Tizen). That cut can include the playing
+  // segment's video IDR when its startDTS is earlier than the PTS (#8248).
+  // Audio DTS is not a video keyframe and must not move the cut.
+  private capEvictEndAtPlayingStartDTS(
+    beforePosition: number,
+    levelType: PlaylistLevelType,
+    evictEnd: number,
+  ): number {
+    const streams = this.getBufferedFrag(
+      beforePosition,
+      levelType,
+    )?.elementaryStreams;
+    let startDTS = Number.POSITIVE_INFINITY;
+    const videoStart = streams?.video?.startDTS;
+    const avStart = streams?.audiovideo?.startDTS;
+    if (videoStart !== undefined && Number.isFinite(videoStart)) {
+      startDTS = Math.min(startDTS, videoStart);
+    }
+    if (avStart !== undefined && Number.isFinite(avStart)) {
+      startDTS = Math.min(startDTS, avStart);
+    }
+    if (startDTS < evictEnd) {
+      return startDTS;
+    }
+    return evictEnd;
   }
 
   public removeFragmentsInRange(

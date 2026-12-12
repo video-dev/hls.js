@@ -344,6 +344,118 @@ describe('FragmentTracker', function () {
     });
   });
 
+  describe('getBackBufferEvictionEnd', function () {
+    let hls;
+    let fragmentTracker: FragmentTracker;
+    const position = 101.52;
+    const previousEnd = 100.018;
+
+    beforeEach(function () {
+      hls = new Hls({});
+      fragmentTracker = new FragmentTracker(hls);
+    });
+
+    // Segment 9 ends at a PTS (100.018). Segment 10's IDR is at video DTS
+    // 100, while its PTS is 100.033. A DTS-based SourceBuffer.remove(0, 100.018)
+    // drops that IDR (#8248).
+    function bufferQuotaEvictionCase(
+      types: ElementaryStreamTypes[],
+      startDTS: number,
+      muxedRange: boolean,
+    ) {
+      const appended = createBufferAppendedData([
+        { startPTS: 90, endPTS: 120 },
+      ]);
+      if (muxedRange) {
+        appended.timeRanges.audiovideo = createMockBuffer([
+          { startPTS: 90, endPTS: 120 },
+        ]);
+      }
+      hls.trigger(Events.BUFFER_APPENDED, appended);
+
+      const previous = createMockFragment(
+        {
+          startPTS: 90,
+          endPTS: previousEnd,
+          sn: 9,
+          level: 0,
+          type: PlaylistLevelType.MAIN,
+        },
+        [ElementaryStreamTypes.VIDEO],
+      );
+      previous.stats.loaded = 1;
+
+      const startPTS = 100.033;
+      const endPTS = 110;
+      const playing = createMockFragment(
+        {
+          startPTS,
+          endPTS,
+          sn: 10,
+          level: 0,
+          type: PlaylistLevelType.MAIN,
+        },
+        types,
+      );
+      types.forEach((type) => {
+        // createMockFragment copies PTS into DTS; Math.min keeps the earlier DTS.
+        playing.setElementaryStreamInfo(
+          type,
+          startPTS,
+          endPTS,
+          startDTS,
+          endPTS,
+        );
+      });
+
+      triggerFragLoadedAndFragBuffered(hls, previous);
+      triggerFragLoadedAndFragBuffered(hls, playing);
+    }
+
+    it('stops the cut at the playing segment video startDTS', function () {
+      bufferQuotaEvictionCase([ElementaryStreamTypes.VIDEO], 100, false);
+
+      expect(
+        fragmentTracker.getBackBufferEvictionEnd(
+          position,
+          PlaylistLevelType.MAIN,
+          1,
+        ),
+      ).to.equal(100);
+      expect(
+        fragmentTracker.getBackBufferEvictionEnd(
+          position,
+          PlaylistLevelType.MAIN,
+          Number.MAX_VALUE,
+        ),
+      ).to.equal(100);
+    });
+
+    it('stops the cut at audiovideo startDTS when that is the only video timing', function () {
+      bufferQuotaEvictionCase([ElementaryStreamTypes.AUDIOVIDEO], 100, true);
+
+      expect(
+        fragmentTracker.getBackBufferEvictionEnd(
+          position,
+          PlaylistLevelType.MAIN,
+          1,
+        ),
+      ).to.equal(100);
+    });
+
+    it('keeps the previous fragment end when the playing segment has only audio', function () {
+      bufferQuotaEvictionCase([ElementaryStreamTypes.AUDIO], 100, false);
+
+      expect(
+        fragmentTracker.getBackBufferEvictionEnd(
+          position,
+          PlaylistLevelType.MAIN,
+          1,
+        ),
+      ).to.equal(previousEnd);
+    });
+  });
+
   describe('onFragBuffered', function () {
     let fragment;
 
