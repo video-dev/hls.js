@@ -576,13 +576,54 @@ export class FragmentTracker implements ComponentAPI {
         bytesFreed += bytes;
         evictEnd = Math.max(evictEnd, frag.end);
         if (bytesFreed >= bytesNeeded) {
-          return evictEnd;
+          return this.capEvictEndAtPlayingStartDTS(
+            beforePosition,
+            levelType,
+            evictEnd,
+          );
         }
       }
     }
 
     // Not enough to fully cover bytesNeeded, return what we have
-    return evictEnd > 0 ? evictEnd : 0;
+    if (!(evictEnd > 0)) {
+      return 0;
+    }
+    return this.capEvictEndAtPlayingStartDTS(
+      beforePosition,
+      levelType,
+      evictEnd,
+    );
+  }
+
+  // frag.end is a PTS. Some MSE engines select SourceBuffer.remove() samples
+  // by DTS with an exclusive end (Tizen). That cut can include the playing
+  // segment's video IDR when its DTS is earlier than the PTS (#8248).
+  // A separate video buffer uses video.startDTS. Muxed fMP4 stores one
+  // audiovideo track whose startDTS may be the audio timing reference
+  // (PassThroughRemuxer); only audiovideo.videoStartDTS is the video sample.
+  private capEvictEndAtPlayingStartDTS(
+    beforePosition: number,
+    levelType: PlaylistLevelType,
+    evictEnd: number,
+  ): number {
+    const streams = this.getBufferedFrag(
+      beforePosition,
+      levelType,
+    )?.elementaryStreams;
+    let startDTS = Number.POSITIVE_INFINITY;
+    const videoStart = streams?.video?.startDTS;
+    const muxedVideoStart = streams?.audiovideo?.videoStartDTS;
+    if (videoStart !== undefined && Number.isFinite(videoStart)) {
+      startDTS = Math.min(startDTS, videoStart);
+    }
+    if (muxedVideoStart !== undefined && Number.isFinite(muxedVideoStart)) {
+      startDTS = Math.min(startDTS, muxedVideoStart);
+    }
+    if (startDTS < evictEnd) {
+      return startDTS;
+    }
+    return evictEnd;
   }
 
   public removeFragmentsInRange(

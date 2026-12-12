@@ -23,6 +23,8 @@ export interface ElementaryStreamInfo {
   startDTS: number;
   endDTS: number;
   partial?: boolean;
+  // Muxed fMP4 video IDR DTS. startDTS may be the audio timing reference.
+  videoStartDTS?: number;
 }
 
 export type ElementaryStreams = Record<
