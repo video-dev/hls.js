@@ -47,6 +47,9 @@ export interface RemuxedTrack {
   endPTS: number;
   startDTS: number;
   endDTS: number;
+  // Video IDR DTS, or the first video sample DTS when no keyframe time is
+  // known, on the startDTS timeline. Muxed fMP4 only: startDTS may follow audio.
+  videoStartDTS?: number;
   type: SourceBufferName;
   hasAudio: boolean;
   hasVideo: boolean;

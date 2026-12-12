@@ -362,6 +362,7 @@ describe('FragmentTracker', function () {
       types: ElementaryStreamTypes[],
       startDTS: number,
       muxedRange: boolean,
+      videoStartDTS?: number,
     ) {
       const appended = createBufferAppendedData([
         { startPTS: 90, endPTS: 120 },
@@ -406,6 +407,12 @@ describe('FragmentTracker', function () {
           startDTS,
           endPTS,
         );
+        if (videoStartDTS !== undefined) {
+          const info = playing.elementaryStreams[type];
+          if (info) {
+            info.videoStartDTS = videoStartDTS;
+          }
+        }
       });
 
       triggerFragLoadedAndFragBuffered(hls, previous);
@@ -431,8 +438,15 @@ describe('FragmentTracker', function () {
       ).to.equal(100);
     });
 
-    it('stops the cut at audiovideo startDTS when that is the only video timing', function () {
-      bufferQuotaEvictionCase([ElementaryStreamTypes.AUDIOVIDEO], 100, true);
+    it('stops the cut at the muxed video sample DTS when audiovideo startDTS is later', function () {
+      // PassThroughRemuxer can anchor audiovideo.startDTS on audio. That time
+      // (100.018) matches the PTS cut and still removes a video IDR at 100.
+      bufferQuotaEvictionCase(
+        [ElementaryStreamTypes.AUDIOVIDEO],
+        previousEnd,
+        true,
+        100,
+      );
 
       expect(
         fragmentTracker.getBackBufferEvictionEnd(
@@ -441,6 +455,25 @@ describe('FragmentTracker', function () {
           1,
         ),
       ).to.equal(100);
+      expect(
+        fragmentTracker.getBackBufferEvictionEnd(
+          position,
+          PlaylistLevelType.MAIN,
+          Number.MAX_VALUE,
+        ),
+      ).to.equal(100);
+    });
+
+    it('does not treat audiovideo startDTS as the video IDR', function () {
+      bufferQuotaEvictionCase([ElementaryStreamTypes.AUDIOVIDEO], 100, true);
+
+      expect(
+        fragmentTracker.getBackBufferEvictionEnd(
+          position,
+          PlaylistLevelType.MAIN,
+          1,
+        ),
+      ).to.equal(previousEnd);
     });
 
     it('keeps the previous fragment end when the playing segment has only audio', function () {

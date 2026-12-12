@@ -601,6 +601,47 @@ describe('passthrough-remuxer', function () {
       expect(seekResult.video!.firstKeyFramePTS).to.be.closeTo(20.1, 1e-6);
     });
 
+    it('reports the video sample DTS when audiovideo startDTS is the audio timing reference', function () {
+      // Audio DTS 4.018, video IDR DTS 4.000, initPTS locked to the audio track.
+      // audiovideo.startDTS follows audio; the quota cut needs the video DTS.
+      const timescale = 90000;
+      const initSegment = MP4.initSegment([
+        videoInitTrack(),
+        audioInitTrack(timescale),
+      ] as any);
+      remuxer.resetInitSegment(initSegment, 'mp4a.40.2', 'avc1.42001e', null);
+      remuxer.resetTimeStamp({
+        baseTime: 0,
+        timescale,
+        trackId: 2,
+      });
+      const fragmentData = muxedMp4Fragment(
+        [sample(timescale, 24, 0)],
+        [32],
+        false,
+        4 * timescale,
+        Math.round(4.018 * timescale),
+        timescale,
+      );
+
+      const result = remuxer.remux(
+        audioTrack(),
+        passthroughTrack(fragmentData),
+        metadataTrack(),
+        userdataTrack(),
+        4,
+        true,
+        true,
+        PlaylistLevelType.MAIN,
+        new ChunkMetadata(0, 1, 1, fragmentData.byteLength, -1, false, 1),
+      );
+
+      expect(result.video, 'video track').to.exist;
+      expect(result.video!.type).to.equal('audiovideo');
+      expect(result.video!.startDTS).to.be.closeTo(4.018, 1e-6);
+      expect(result.video!.videoStartDTS).to.be.closeTo(4, 1e-6);
+    });
+
     it('computes firstKeyFramePTS when keyFrameStart is zero and initPTS.baseTime is non-zero', function () {
       // Media timestamps start at 0 s while playlist time starts at 10 s,
       // so initPTS.baseTime = -10 * 8000 = -80000 in audio timescale.

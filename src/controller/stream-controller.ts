@@ -24,7 +24,11 @@ import {
 } from '../utils/user-agent';
 import type { FragmentTracker } from './fragment-tracker';
 import type Hls from '../hls';
-import type { Fragment, MediaFragment } from '../loader/fragment';
+import type {
+  ElementaryStreamInfo,
+  Fragment,
+  MediaFragment,
+} from '../loader/fragment';
 import type KeyLoader from '../loader/key-loader';
 import type { LevelDetails } from '../loader/level-details';
 import type {
@@ -1367,6 +1371,25 @@ export default class StreamController
           startDTS,
           endDTS,
         );
+        const videoStartDTS = video.videoStartDTS;
+        if (videoStartDTS !== undefined && Number.isFinite(videoStartDTS)) {
+          const streamType = video.type as ElementaryStreamTypes;
+          const applyVideoStart = (
+            info: ElementaryStreamInfo | null | undefined,
+          ) => {
+            if (!info) {
+              return;
+            }
+            info.videoStartDTS =
+              info.videoStartDTS === undefined
+                ? videoStartDTS
+                : Math.min(info.videoStartDTS, videoStartDTS);
+          };
+          applyVideoStart(frag.elementaryStreams[streamType]);
+          if (part) {
+            applyVideoStart(part.elementaryStreams[streamType]);
+          }
+        }
         if (this.backtrackFragment) {
           this.backtrackFragment = frag;
         }

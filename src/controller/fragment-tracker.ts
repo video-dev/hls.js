@@ -598,8 +598,10 @@ export class FragmentTracker implements ComponentAPI {
 
   // frag.end is a PTS. Some MSE engines select SourceBuffer.remove() samples
   // by DTS with an exclusive end (Tizen). That cut can include the playing
-  // segment's video IDR when its startDTS is earlier than the PTS (#8248).
-  // Audio DTS is not a video keyframe and must not move the cut.
+  // segment's video IDR when its DTS is earlier than the PTS (#8248).
+  // A separate video buffer uses video.startDTS. Muxed fMP4 stores one
+  // audiovideo track whose startDTS may be the audio timing reference
+  // (PassThroughRemuxer); only audiovideo.videoStartDTS is the video sample.
   private capEvictEndAtPlayingStartDTS(
     beforePosition: number,
     levelType: PlaylistLevelType,
@@ -611,12 +613,12 @@ export class FragmentTracker implements ComponentAPI {
     )?.elementaryStreams;
     let startDTS = Number.POSITIVE_INFINITY;
     const videoStart = streams?.video?.startDTS;
-    const avStart = streams?.audiovideo?.startDTS;
+    const muxedVideoStart = streams?.audiovideo?.videoStartDTS;
     if (videoStart !== undefined && Number.isFinite(videoStart)) {
       startDTS = Math.min(startDTS, videoStart);
     }
-    if (avStart !== undefined && Number.isFinite(avStart)) {
-      startDTS = Math.min(startDTS, avStart);
+    if (muxedVideoStart !== undefined && Number.isFinite(muxedVideoStart)) {
+      startDTS = Math.min(startDTS, muxedVideoStart);
     }
     if (startDTS < evictEnd) {
       return startDTS;

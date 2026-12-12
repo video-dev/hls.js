@@ -1288,6 +1288,8 @@ export interface ElementaryStreamInfo {
     startDTS: number;
     // (undocumented)
     startPTS: number;
+    // (undocumented)
+    videoStartDTS?: number;
 }
 
 // Warning: (ae-missing-release-tag) "ElementaryStreams" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -4817,6 +4819,8 @@ export interface RemuxedTrack {
     transferredData2?: ArrayBuffer;
     // (undocumented)
     type: SourceBufferName;
+    // (undocumented)
+    videoStartDTS?: number;
 }
 
 // Warning: (ae-missing-release-tag) "RemuxedUserdata" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)

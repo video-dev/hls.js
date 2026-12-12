@@ -585,6 +585,18 @@ class PassThroughRemuxer extends Logger implements Remuxer {
         result.independent = independent;
       }
       this.isVideoContiguous ||= independent;
+      // audiovideo.startDTS follows whichever track anchored initPTS. When that
+      // track is audio, the video IDR can be earlier and a DTS-based
+      // SourceBuffer.remove(0, startDTS) still drops it.
+      if (hasAudio && Number.isFinite(videoStartTime)) {
+        const videoSampleStart =
+          videoStartTime - initPTS.baseTime / initPTS.timescale;
+        const idrDTS = track.firstKeyFramePTS;
+        track.videoStartDTS =
+          idrDTS !== undefined && Number.isFinite(idrDTS)
+            ? idrDTS
+            : videoSampleStart;
+      }
       if (track.dropped) {
         this.warn(
           `fmp4 does not start with IDR: firstIDR ${firstKeyFrame}/${videoSampleCount} dropped: ${track.dropped} start: ${track.firstKeyFramePTS || 'NA'}`,
