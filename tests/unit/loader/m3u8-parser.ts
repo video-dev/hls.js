@@ -993,6 +993,111 @@ lo007.m4v
     expect(result.fragments[2].byteRange).to.deep.equal([64000, 104000]);
   });
 
+  it('parse level with #EXT-X-BYTERANGE before #EXT-X-MAP tag without BYTERANGE', function () {
+    const level = `#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:1
+#EXT-X-BYTERANGE:10000@24000
+#EXT-X-MAP:URI="initsegment.m4v"
+#EXTINF:4.000,
+lo007.m4v
+#EXT-X-BYTERANGE:30000
+#EXTINF:4.000,
+lo007.m4v
+#EXT-X-ENDLIST`;
+
+    const result = M3U8Parser.parseLevelPlaylist(
+      level,
+      'http://dummy.com/playlist.m3u8',
+      0,
+      PlaylistLevelType.MAIN,
+      0,
+      null,
+    );
+    expect(result.playlistParsingError).to.be.null;
+    expect(result.fragments.length).to.equal(2);
+    const initSegment = result.fragments[0].initSegment;
+    expect(initSegment?.url).to.equal('http://dummy.com/initsegment.m4v');
+    // EXT-X-MAP has no BYTERANGE, so the init segment is the whole resource
+    expect(initSegment?.byteRange).to.deep.equal([]);
+    expect(result.fragments[1].initSegment).to.equal(initSegment);
+    expect(result.fragments[0].byteRange).to.deep.equal([24000, 34000]);
+    expect(result.fragments[1].byteRange).to.deep.equal([34000, 64000]);
+  });
+
+  it('keeps #EXT-X-GAP and other tags before #EXT-X-MAP on the Media Segment', function () {
+    const level = `#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:0
+#EXT-X-MAP:URI="init-1.mp4"
+#EXTINF:4,
+fileSequence0.mp4
+#EXT-X-DISCONTINUITY
+#EXT-X-GAP
+#EXT-X-MAP:URI="init-2.mp4"
+#EXTINF:4,
+fileSequence1.mp4
+#EXTINF:4,
+fileSequence2.mp4
+#EXT-X-ENDLIST`;
+
+    const result = M3U8Parser.parseLevelPlaylist(
+      level,
+      'http://dummy.com/playlist.m3u8',
+      0,
+      PlaylistLevelType.MAIN,
+      0,
+      null,
+    );
+    expect(result.playlistParsingError).to.be.null;
+    const fragments = result.fragments as Fragment[];
+    expect(fragments.length).to.equal(3);
+    expect(fragments[1].gap).to.equal(true);
+    expectWithJSONMessage(fragments[1].tagList).to.deep.equal([
+      ['DIS'],
+      ['GAP'],
+      ['INF', '4'],
+    ]);
+    expect(fragments[1].cc).to.equal(1);
+    const initSegment = fragments[1].initSegment as Fragment;
+    expect(initSegment.url).to.equal('http://dummy.com/init-2.mp4');
+    expect(initSegment.gap).to.equal(undefined);
+    expect(initSegment.tagList).to.deep.equal([]);
+    expect(initSegment.cc).to.equal(1);
+    expect(fragments[2].gap).to.equal(undefined);
+    expect(fragments[2].initSegment).to.equal(initSegment);
+  });
+
+  it('sets sn and level of the fragment hint when #EXT-X-MAP is followed only by parts', function () {
+    const level = `#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-PART-INF:PART-TARGET=1
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-PART:DURATION=1,URI="part100.0.mp4",INDEPENDENT=YES
+#EXT-X-PART:DURATION=1,URI="part100.1.mp4"`;
+
+    const result = M3U8Parser.parseLevelPlaylist(
+      level,
+      'http://dummy.com/playlist.m3u8',
+      0,
+      PlaylistLevelType.MAIN,
+      0,
+      null,
+    );
+    expect(result.playlistParsingError).to.be.null;
+    expect(result.fragments.length).to.equal(0);
+    const fragmentHint = result.fragmentHint as Fragment;
+    expect(fragmentHint.sn).to.equal(100);
+    expect(fragmentHint.level).to.equal(0);
+    expect(fragmentHint.duration).to.equal(2);
+    expect(fragmentHint.initSegment?.url).to.equal('http://dummy.com/init.mp4');
+    expect(result.partList?.length).to.equal(2);
+  });
+
   it('parse level with #EXT-X-BYTERANGE without offset', function () {
     const level = `#EXTM3U
 #EXT-X-VERSION:4
