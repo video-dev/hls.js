@@ -829,6 +829,36 @@ bob_2.m4s
     expect(result.fragments[1].decryptdata?.iv).to.deep.equal(ivExpected);
   });
 
+  it('parse AES-128 encrypted URLs, padding a short explicit IV to 16 bytes', function () {
+    const level = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:6
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x1
+#EXTINF:6,
+short.ts
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x123
+#EXTINF:6,
+odd.ts
+#EXT-X-ENDLIST`;
+    const result = M3U8Parser.parseLevelPlaylist(
+      level,
+      'http://foo.com/stream/short-iv.m3u8',
+      0,
+      PlaylistLevelType.MAIN,
+      0,
+      null,
+    );
+    const shortIvExpected = new Uint8Array(16);
+    shortIvExpected[15] = 0x1;
+    const oddIvExpected = new Uint8Array(16);
+    oddIvExpected[14] = 0x1;
+    oddIvExpected[15] = 0x23;
+    expect(result.playlistParsingError).to.be.null;
+    expect(result.fragments).to.have.lengthOf(2);
+    expect(result.fragments[0].decryptdata?.iv).to.deep.equal(shortIvExpected);
+    expect(result.fragments[1].decryptdata?.iv).to.deep.equal(oddIvExpected);
+  });
+
   it('parse level with #EXT-X-BYTERANGE before #EXTINF', function () {
     const level = `#EXTM3U
 #EXT-X-VERSION:4
