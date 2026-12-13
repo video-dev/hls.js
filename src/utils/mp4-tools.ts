@@ -1310,18 +1310,15 @@ function parseSampleData(
       // default_sample_size
       defaultSampleSize = readUint32(tfhd, tfhdOptOffset);
     }
-    let baseDataOffset = 0;
+    // Offsets are relative to the moof unless tfhd carries an explicit base
+    let baseDataOffset = moofOffset;
     const baseDataOffsetPresent = (tfhdFlags & 0x000001) !== 0;
-    const defaultBaseIsMoof =
-      !baseDataOffsetPresent && (tfhdFlags & 0x020000) !== 0;
     if (baseDataOffsetPresent) {
       // Should be 64 bit as per 14496-12 standard.
       // check for possible overflow, and log for now.
       baseDataOffset = readUint32(tfhd, 8);
       baseDataOffset *= Math.pow(2, 32);
       baseDataOffset += readUint32(tfhd, 12);
-    } else if (defaultBaseIsMoof) {
-      baseDataOffset = moofOffset;
     }
 
     let sampleDTS = baseTime || 0;
@@ -1703,15 +1700,14 @@ export function parseSamples(
         const id = readUint32(tfhd, 4);
         const tfhdFlags = readUint32(tfhd, 0) & 0xffffff;
         const baseDataOffsetPresent = (tfhdFlags & 0x000001) !== 0;
-        let baseDataOffset = 0;
+        // Offsets are relative to the moof unless tfhd carries an explicit base
+        let baseDataOffset = moofOffset;
         const sampleDescriptionIndexPresent = (tfhdFlags & 0x000002) !== 0;
         const defaultSampleDurationPresent = (tfhdFlags & 0x000008) !== 0;
         let defaultSampleDuration = 0;
         const defaultSampleSizePresent = (tfhdFlags & 0x000010) !== 0;
         let defaultSampleSize = 0;
         const defaultSampleFlagsPresent = (tfhdFlags & 0x000020) !== 0;
-        const defaultBaseIsMoof =
-          !baseDataOffsetPresent && (tfhdFlags & 0x020000) !== 0;
         let tfhdOffset = 8;
 
         if (id === trackId) {
@@ -1721,8 +1717,6 @@ export function parseSamples(
             baseDataOffset *= Math.pow(2, 32);
             baseDataOffset += readUint32(tfhd, tfhdOffset);
             tfhdOffset += 4;
-          } else if (defaultBaseIsMoof) {
-            baseDataOffset = moofOffset;
           }
           if (sampleDescriptionIndexPresent) {
             tfhdOffset += 4;

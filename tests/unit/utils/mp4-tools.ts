@@ -11,6 +11,7 @@ import {
   getSampleData,
   parseEmsg,
   parseInitSegment,
+  parseSamples,
   parseSEIMessageFromNALu,
   remuxVideoOnlyIFrameMoof,
   types,
@@ -92,6 +93,32 @@ describe('mp4-tools', function () {
 
     expect(sampleData[1].duration).to.equal(3003);
     expect(sampleData[1].trun[0].samples[0].size).to.equal(1234);
+  });
+
+  it('reads samples relative to the moof when tfhd sets no base offset', function () {
+    const { fragment, sampleStart } = fragmentWithImplicitBase(seiSample());
+
+    const sampleData = getSampleData(
+      fragment,
+      initData(),
+      new ChunkMetadata(0, 0, 0),
+      logger,
+    );
+
+    expect(sampleData[1].trun[0].sampleOffset).to.equal(sampleStart);
+  });
+
+  it('parses SEI user data when tfhd sets no base offset', function () {
+    const { fragment } = fragmentWithImplicitBase(seiSample());
+
+    const samples = parseSamples(0, {
+      ...videoInitTrack(1),
+      samples: fragment,
+    });
+
+    expect(samples.map((sample) => sample.uuid)).to.deep.equal([
+      '00010203-0405-0607-0809-0a0b0c0d0e0f',
+    ]);
   });
 
   it('parses trun entries beyond a truncated mdat without losing alignment', function () {
@@ -705,6 +732,45 @@ function fragmentWithTfhdDefaults(
     ),
   );
   return appendUint8Array(moof, MP4.mdat(new Uint8Array(mdatSize)));
+}
+
+// Length-prefixed AVC SEI NAL unit carrying unregistered user data
+function seiSample(): Uint8Array {
+  const uuid = new Uint8Array(16).map((_, i) => i);
+  const nalu = appendBytes(
+    new Uint8Array([0x06, 0x05, uuid.length + 1]),
+    uuid,
+    new Uint8Array([0x21, 0x80]),
+  );
+  return appendBytes(uint32(nalu.length), nalu);
+}
+
+// styp + moof + mdat: tfhd flags are 0, so trun data_offset counts from the moof
+function fragmentWithImplicitBase(sample: Uint8Array) {
+  const styp = MP4.box(0x73747970, uint32(0));
+  const moof = (dataOffset: number) =>
+    MP4.box(
+      types.moof,
+      MP4.box(types.mfhd, appendBytes(fullBoxHeader(0), uint32(1))),
+      MP4.box(
+        types.traf,
+        MP4.box(types.tfhd, appendBytes(fullBoxHeader(0), uint32(1))),
+        MP4.box(
+          types.trun,
+          appendBytes(
+            fullBoxHeader(0x201),
+            uint32(1),
+            uint32(dataOffset),
+            uint32(sample.length),
+          ),
+        ),
+      ),
+    );
+  const dataOffset = moof(0).length + 8;
+  return {
+    fragment: appendBytes(styp, moof(dataOffset), MP4.mdat(sample)),
+    sampleStart: styp.length + dataOffset,
+  };
 }
 
 function fullBoxHeader(flags: number): Uint8Array {
