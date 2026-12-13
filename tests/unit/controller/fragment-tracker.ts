@@ -1,4 +1,5 @@
 import { expect, use } from 'chai';
+import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import {
   FragmentState,
@@ -75,6 +76,11 @@ describe('FragmentTracker', function () {
   describe('getState', function () {
     const hls = new Hls({});
     const fragmentTracker = new FragmentTracker(hls);
+    const sandbox = sinon.createSandbox();
+
+    afterEach(function () {
+      sandbox.restore();
+    });
 
     const addFragment = function (): Fragment {
       const fragment = createMockFragment(
@@ -187,7 +193,9 @@ describe('FragmentTracker', function () {
         1,
         part,
       );
-      finalPart.final = true;
+      // playlist lists both parts of the completed fragment
+      const levels = [{ details: { partList: [part, finalPart] } }];
+      sandbox.stub(hls, 'levels').get(() => levels);
 
       // the tracker's buffer padding must be larger than the final part's duration
       expect(finalPart.duration).to.be.lessThan(

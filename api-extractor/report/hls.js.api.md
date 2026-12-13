@@ -4639,8 +4639,6 @@ export class Part extends BaseSegment {
     // (undocumented)
     get end(): number;
     // (undocumented)
-    final: boolean;
-    // (undocumented)
     readonly fragment: MediaFragment;
     // (undocumented)
     readonly fragOffset: number;

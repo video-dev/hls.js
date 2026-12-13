@@ -5,8 +5,11 @@ import {
   type MediaFragment,
   type Part,
 } from '../loader/fragment';
+import { PlaylistLevelType } from '../types/loader';
+import { findPart } from '../utils/level-helper';
 import { userAgentChromeVersion } from '../utils/user-agent';
 import type Hls from '../hls';
+import type { LevelDetails } from '../loader/level-details';
 import type { SourceBufferName } from '../types/buffer';
 import type { ComponentAPI } from '../types/component-api';
 import type {
@@ -19,7 +22,6 @@ import type {
   FragmentEntity,
   FragmentTimeRange,
 } from '../types/fragment-tracker';
-import type { PlaylistLevelType } from '../types/loader';
 
 export const enum FragmentState {
   NOT_LOADED = 'NOT_LOADED',
@@ -241,7 +243,7 @@ export class FragmentTracker implements ComponentAPI {
       return;
     }
     // A fragment loaded by parts is partial until its final part is appended
-    const partsMissing = !frag.relurl || (!!part && !part.final);
+    const partsMissing = !frag.relurl || (!!part && this.hasNextPart(part));
     Object.keys(timeRanges).forEach((elementaryStream: SourceBufferName) => {
       const streamInfo = frag.elementaryStreams[elementaryStream];
       if (!streamInfo) {
@@ -291,6 +293,31 @@ export class FragmentTracker implements ComponentAPI {
       // remove fragment if nothing was appended
       this.removeFragment(frag);
     }
+  }
+
+  /**
+   * Checks the current playlist for a part that follows `part` in the same fragment.
+   * Uses the latest playlist rather than the one `part` was parsed from, since
+   * an update can add parts or complete the fragment while `part` is being appended.
+   */
+  private hasNextPart(part: Part): boolean {
+    if (!this.hls) {
+      return false;
+    }
+    const { level, sn, type } = part.fragment;
+    let details: LevelDetails | undefined;
+    switch (type) {
+      case PlaylistLevelType.MAIN:
+        details = this.hls.levels[level]?.details;
+        break;
+      case PlaylistLevelType.AUDIO:
+        details = this.hls.audioTracks[level]?.details;
+        break;
+      case PlaylistLevelType.SUBTITLE:
+        details = this.hls.subtitleTracks[level]?.details;
+        break;
+    }
+    return !!findPart(details?.partList, sn, part.index + 1);
   }
 
   public addAsGap(frag: MediaFragment) {
