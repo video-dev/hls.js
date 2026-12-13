@@ -474,6 +474,100 @@ describe('mp4-tools', function () {
     const [truncated] = findBox(box.subarray(0, box.length - 6), ['emsg']);
     expect(parseEmsg(truncated).schemeIdUri).to.equal('');
   });
+
+  describe('parseInitSegment edit list (elst)', function () {
+    it('reads a version-0 elst media_time offset on audio tracks', function () {
+      const init = withEditList(
+        MP4.initSegment([audioInitTrack(2)] as any),
+        0,
+        elstV0([{ segmentDuration: 0, mediaTime: 2048 }]),
+      );
+
+      const parsed = parseInitSegment(init);
+      expect(parsed.audio?.mediaTime).to.equal(2048);
+      expect(parsed[2]?.mediaTime).to.equal(2048);
+    });
+
+    it('reads a version-1 64-bit elst media_time offset', function () {
+      const mediaTime = 2 ** 32 + 2048;
+      const init = withEditList(
+        MP4.initSegment([audioInitTrack(2)] as any),
+        0,
+        elstV1([{ segmentDuration: 0, mediaTime }]),
+      );
+
+      const parsed = parseInitSegment(init);
+      expect(parsed.audio?.mediaTime).to.equal(mediaTime);
+      expect(parsed[2]?.mediaTime).to.equal(mediaTime);
+    });
+
+    it('ignores leading empty edits (including multi-entry B-frame edit lists)', function () {
+      const init = withEditList(
+        MP4.initSegment([videoInitTrack(1)] as any),
+        0,
+        elstV0([
+          { segmentDuration: 80, mediaTime: -1 },
+          { segmentDuration: 0, mediaTime: 1024 },
+        ]),
+      );
+
+      const parsed = parseInitSegment(init);
+      expect(parsed.video?.mediaTime).to.equal(undefined);
+      expect(parsed[1]?.mediaTime).to.equal(undefined);
+    });
+
+    it('ignores zero media_time, non-1 media_rate, empty, and truncated elst boxes', function () {
+      const base = MP4.initSegment([audioInitTrack(2)] as any);
+
+      expect(
+        parseInitSegment(
+          withEditList(base, 0, elstV0([{ segmentDuration: 0, mediaTime: 0 }])),
+        ).audio?.mediaTime,
+        'zero media_time',
+      ).to.equal(undefined);
+
+      expect(
+        parseInitSegment(
+          withEditList(
+            base,
+            0,
+            elstV0([{ segmentDuration: 0, mediaTime: 2048, mediaRateInt: 0 }]),
+          ),
+        ).audio?.mediaTime,
+        'dwell rate',
+      ).to.equal(undefined);
+
+      expect(
+        parseInitSegment(
+          withEditList(
+            base,
+            0,
+            elstV0([
+              {
+                segmentDuration: 0,
+                mediaTime: 2048,
+                mediaRateInt: 1,
+                mediaRateFrac: 1,
+              },
+            ]),
+          ),
+        ).audio?.mediaTime,
+        'fractional rate',
+      ).to.equal(undefined);
+
+      expect(
+        parseInitSegment(withEditList(base, 0, elstV0([]))).audio?.mediaTime,
+        'empty entry_count',
+      ).to.equal(undefined);
+
+      expect(
+        parseInitSegment(
+          withEditList(base, 0, new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1, 0, 0])),
+        ).audio?.mediaTime,
+        'truncated elst',
+      ).to.equal(undefined);
+    });
+  });
 });
 
 // Track fragment with per-sample sizes and senc/saio (one aux info offset)
@@ -747,4 +841,83 @@ function appendBytes(...arrays: Uint8Array[]): Uint8Array<ArrayBuffer> {
     (result, data) => appendUint8Array(result, data),
     new Uint8Array(0),
   ) as Uint8Array<ArrayBuffer>;
+}
+
+function uint16(value: number): Uint8Array {
+  return new Uint8Array([(value >>> 8) & 0xff, value & 0xff]);
+}
+
+function elstV0(
+  entries: Array<{
+    segmentDuration: number;
+    mediaTime: number;
+    mediaRateInt?: number;
+    mediaRateFrac?: number;
+  }>,
+): Uint8Array {
+  return appendBytes(
+    fullBoxHeader(0),
+    uint32(entries.length),
+    ...entries.map((entry) =>
+      appendBytes(
+        uint32(entry.segmentDuration),
+        uint32(entry.mediaTime >>> 0),
+        uint16(entry.mediaRateInt ?? 1),
+        uint16(entry.mediaRateFrac ?? 0),
+      ),
+    ),
+  );
+}
+
+function elstV1(
+  entries: Array<{
+    segmentDuration: number;
+    mediaTime: number;
+    mediaRateInt?: number;
+    mediaRateFrac?: number;
+  }>,
+): Uint8Array {
+  return appendBytes(
+    new Uint8Array([1, 0, 0, 0]),
+    uint32(entries.length),
+    ...entries.map((entry) =>
+      appendBytes(
+        uint64(entry.segmentDuration),
+        uint64(entry.mediaTime),
+        uint16(entry.mediaRateInt ?? 1),
+        uint16(entry.mediaRateFrac ?? 0),
+      ),
+    ),
+  );
+}
+
+function withEditList(
+  initSegment: Uint8Array,
+  trackIndex: number,
+  elstBody: Uint8Array,
+): Uint8Array<ArrayBuffer> {
+  const edts = MP4.box(
+    0x65647473, // 'edts'
+    MP4.box(0x656c7374, elstBody), // 'elst'
+  );
+  const moov = findBox(initSegment, ['moov'])[0];
+  const trak = findBox(initSegment, ['moov', 'trak'])[trackIndex];
+  const moovStart = moov.byteOffset - initSegment.byteOffset - 8;
+  const trakStart = trak.byteOffset - initSegment.byteOffset - 8;
+  const insertAt = trakStart + trak.byteLength + 8;
+
+  const out = new Uint8Array(initSegment.byteLength + edts.byteLength);
+  out.set(initSegment.subarray(0, insertAt), 0);
+  out.set(edts, insertAt);
+  out.set(initSegment.subarray(insertAt), insertAt + edts.byteLength);
+
+  const patchSize = (offset: number, size: number) => {
+    out[offset] = (size >>> 24) & 0xff;
+    out[offset + 1] = (size >>> 16) & 0xff;
+    out[offset + 2] = (size >>> 8) & 0xff;
+    out[offset + 3] = size & 0xff;
+  };
+  patchSize(moovStart, moov.byteLength + 8 + edts.byteLength);
+  patchSize(trakStart, trak.byteLength + 8 + edts.byteLength);
+  return out;
 }
