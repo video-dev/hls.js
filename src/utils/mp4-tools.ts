@@ -1166,7 +1166,7 @@ function findMoofTrafs(data: Uint8Array): TrafBoxes[] {
             k = boxEnd;
           }
           trafs.push({
-            moofOffset: data.byteOffset + i,
+            moofOffset: i,
             tfdt,
             tfhd: tfhd!,
             truns,
@@ -1310,19 +1310,8 @@ function parseSampleData(
       // default_sample_size
       defaultSampleSize = readUint32(tfhd, tfhdOptOffset);
     }
-    let baseDataOffset = 0;
-    const baseDataOffsetPresent = (tfhdFlags & 0x000001) !== 0;
-    const defaultBaseIsMoof =
-      !baseDataOffsetPresent && (tfhdFlags & 0x020000) !== 0;
-    if (baseDataOffsetPresent) {
-      // Should be 64 bit as per 14496-12 standard.
-      // check for possible overflow, and log for now.
-      baseDataOffset = readUint32(tfhd, 8);
-      baseDataOffset *= Math.pow(2, 32);
-      baseDataOffset += readUint32(tfhd, 12);
-    } else if (defaultBaseIsMoof) {
-      baseDataOffset = moofOffset;
-    }
+    // HLS fMP4 Segments use movie-fragment-relative addressing
+    let sampleOffset = moofOffset;
 
     let sampleDTS = baseTime || 0;
     let rawDuration = 0;
@@ -1335,7 +1324,6 @@ function parseSampleData(
       trackTimes.sampleCount += sampleCount;
       // Get duration from samples
       const dataOffsetPresent = trun[3] & 0x01;
-      let dataOffset = 0;
       const firstSampleFlagsPresent = trun[3] & 0x04;
       const sampleDurationPresent = trun[2] & 0x01;
       const sampleSizePresent = trun[2] & 0x02;
@@ -1343,7 +1331,7 @@ function parseSampleData(
       const sampleCompositionTimeOffsetPresent = trun[2] & 0x08;
       let offset = 8;
       if (dataOffsetPresent) {
-        dataOffset = readSint32(trun, offset);
+        sampleOffset = moofOffset + readSint32(trun, offset);
         offset += 4;
       }
       if (firstSampleFlagsPresent) {
@@ -1353,7 +1341,6 @@ function parseSampleData(
         }
         offset += 4;
       }
-      let sampleOffset = baseDataOffset + dataOffset;
       if (
         !includeSampleDetails &&
         trun[1] === 0 &&
@@ -1667,159 +1654,6 @@ export interface IEmsgParsingData {
   eventDuration: number;
   id: number;
   payload: Uint8Array;
-}
-
-export function parseSamples(
-  timeOffset: number,
-  track: PassthroughTrack,
-): UserdataSample[] {
-  const seiSamples = [] as UserdataSample[];
-  const videoData = track.samples;
-  const timescale = track.timescale;
-  const trackId = track.id;
-  let isHEVCFlavor = false;
-
-  const moofs = findBox(videoData, ['moof']);
-  moofs.map((moof) => {
-    const moofOffset = moof.byteOffset - 8;
-    const trafs = findBox(moof, ['traf']);
-    trafs.map((traf) => {
-      // get the base media decode time from the tfdt
-      const baseTime = findBox(traf, ['tfdt']).map((tfdt) => {
-        const version = tfdt[0];
-        let result = readUint32(tfdt, 4);
-        if (version === 1) {
-          result *= Math.pow(2, 32);
-          result += readUint32(tfdt, 8);
-        }
-        return result / timescale;
-      })[0];
-
-      if ((baseTime as any) !== undefined) {
-        timeOffset = baseTime;
-      }
-
-      return findBox(traf, ['tfhd']).map((tfhd) => {
-        const id = readUint32(tfhd, 4);
-        const tfhdFlags = readUint32(tfhd, 0) & 0xffffff;
-        const baseDataOffsetPresent = (tfhdFlags & 0x000001) !== 0;
-        let baseDataOffset = 0;
-        const sampleDescriptionIndexPresent = (tfhdFlags & 0x000002) !== 0;
-        const defaultSampleDurationPresent = (tfhdFlags & 0x000008) !== 0;
-        let defaultSampleDuration = 0;
-        const defaultSampleSizePresent = (tfhdFlags & 0x000010) !== 0;
-        let defaultSampleSize = 0;
-        const defaultSampleFlagsPresent = (tfhdFlags & 0x000020) !== 0;
-        const defaultBaseIsMoof =
-          !baseDataOffsetPresent && (tfhdFlags & 0x020000) !== 0;
-        let tfhdOffset = 8;
-
-        if (id === trackId) {
-          if (baseDataOffsetPresent) {
-            baseDataOffset = readUint32(tfhd, tfhdOffset);
-            tfhdOffset += 4;
-            baseDataOffset *= Math.pow(2, 32);
-            baseDataOffset += readUint32(tfhd, tfhdOffset);
-            tfhdOffset += 4;
-          } else if (defaultBaseIsMoof) {
-            baseDataOffset = moofOffset;
-          }
-          if (sampleDescriptionIndexPresent) {
-            tfhdOffset += 4;
-          }
-          if (defaultSampleDurationPresent) {
-            defaultSampleDuration = readUint32(tfhd, tfhdOffset);
-            tfhdOffset += 4;
-          }
-          if (defaultSampleSizePresent) {
-            defaultSampleSize = readUint32(tfhd, tfhdOffset);
-            tfhdOffset += 4;
-          }
-          if (defaultSampleFlagsPresent) {
-            tfhdOffset += 4;
-          }
-          if (track.type === 'video') {
-            isHEVCFlavor = isHEVC(track.codec);
-          }
-
-          findBox(traf, ['trun']).map((trun) => {
-            const version = trun[0];
-            const flags = readUint32(trun, 0) & 0xffffff;
-            const dataOffsetPresent = (flags & 0x000001) !== 0;
-            let dataOffset = 0;
-            const firstSampleFlagsPresent = (flags & 0x000004) !== 0;
-            const sampleDurationPresent = (flags & 0x000100) !== 0;
-            let sampleDuration = 0;
-            const sampleSizePresent = (flags & 0x000200) !== 0;
-            let sampleSize = 0;
-            const sampleFlagsPresent = (flags & 0x000400) !== 0;
-            const sampleCompositionOffsetsPresent = (flags & 0x000800) !== 0;
-            let compositionOffset = 0;
-            const sampleCount = readUint32(trun, 4);
-            let trunOffset = 8; // past version, flags, and sample count
-
-            if (dataOffsetPresent) {
-              dataOffset = readUint32(trun, trunOffset);
-              trunOffset += 4;
-            }
-            if (firstSampleFlagsPresent) {
-              trunOffset += 4;
-            }
-            let sampleOffset = baseDataOffset + dataOffset;
-            for (let ix = 0; ix < sampleCount; ix++) {
-              if (sampleDurationPresent) {
-                sampleDuration = readUint32(trun, trunOffset);
-                trunOffset += 4;
-              } else {
-                sampleDuration = defaultSampleDuration;
-              }
-              if (sampleSizePresent) {
-                sampleSize = readUint32(trun, trunOffset);
-                trunOffset += 4;
-              } else {
-                sampleSize = defaultSampleSize;
-              }
-              if (sampleFlagsPresent) {
-                trunOffset += 4;
-              }
-              if (sampleCompositionOffsetsPresent) {
-                if (version === 0) {
-                  compositionOffset = readUint32(trun, trunOffset);
-                } else {
-                  compositionOffset = readSint32(trun, trunOffset);
-                }
-                trunOffset += 4;
-              }
-              if (track.type === ElementaryStreamTypes.VIDEO) {
-                let naluTotalSize = 0;
-                while (naluTotalSize < sampleSize) {
-                  const naluSize = readUint32(videoData, sampleOffset);
-                  sampleOffset += 4;
-                  if (isSEIMessage(isHEVCFlavor, videoData[sampleOffset])) {
-                    const data = videoData.subarray(
-                      sampleOffset,
-                      sampleOffset + naluSize,
-                    );
-                    parseSEIMessageFromNALu(
-                      data,
-                      isHEVCFlavor ? 2 : 1,
-                      timeOffset + compositionOffset / timescale,
-                      seiSamples,
-                    );
-                  }
-                  sampleOffset += naluSize;
-                  naluTotalSize += naluSize + 4;
-                }
-              }
-
-              timeOffset += sampleDuration / timescale;
-            }
-          });
-        }
-      });
-    });
-  });
-  return seiSamples;
 }
 
 export function isHEVC(codec: string | undefined) {
