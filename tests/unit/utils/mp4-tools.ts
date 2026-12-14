@@ -11,6 +11,7 @@ import {
   getSampleData,
   parseEmsg,
   parseInitSegment,
+  parseSamplesAndTiming,
   parseSEIMessageFromNALu,
   remuxVideoOnlyIFrameMoof,
   types,
@@ -120,6 +121,171 @@ describe('mp4-tools', function () {
       cts: 500,
     });
     expect(track.ptsMax).to.equal(500 + 1001);
+  });
+
+  it('reads samples relative to the moof when tfhd sets neither base flag', function () {
+    const sample = seiSample(1);
+    const fragment = appendBytes(
+      segmentTypeBox(),
+      fragmentWithMdat(
+        (mdatPayloadOffset) =>
+          movieFragment(
+            trackFragment(1, 0, [trackRun(mdatPayloadOffset, [sample])]),
+          ),
+        sample,
+      ),
+    );
+
+    expect(seiUuids(fragment, initData())).to.deep.equal([seiUuid(1)]);
+  });
+
+  it('reads each moof relative to its own start when tfhd sets neither base flag', function () {
+    const first = seiSample(1);
+    const second = seiSample(2);
+    const fragment = appendBytes(
+      segmentTypeBox(),
+      fragmentWithMdat(
+        (mdatPayloadOffset) =>
+          movieFragment(
+            trackFragment(1, 0, [trackRun(mdatPayloadOffset, [first])]),
+          ),
+        first,
+      ),
+      fragmentWithMdat(
+        (mdatPayloadOffset) =>
+          movieFragment(
+            trackFragment(1, 0, [trackRun(mdatPayloadOffset, [second])]),
+          ),
+        second,
+      ),
+    );
+
+    expect(seiUuids(fragment, initData())).to.deep.equal([
+      seiUuid(1),
+      seiUuid(2),
+    ]);
+  });
+
+  it('reads a later traf relative to the moof when tfhd sets default-base-is-moof', function () {
+    const audio = new Uint8Array(30).fill(0xff);
+    const video = seiSample(3);
+    const fragment = appendBytes(
+      segmentTypeBox(),
+      fragmentWithMdat(
+        (mdatPayloadOffset) =>
+          movieFragment(
+            trackFragment(2, 0x020000, [trackRun(mdatPayloadOffset, [audio])]),
+            trackFragment(1, 0x020000, [
+              trackRun(mdatPayloadOffset + audio.byteLength, [video]),
+            ]),
+          ),
+        appendBytes(audio, video),
+      ),
+    );
+
+    expect(seiUuids(fragment, muxedInitData())).to.deep.equal([seiUuid(3)]);
+  });
+
+  it('reads a later traf relative to the moof when its trun has sample flags and tfhd sets default-base-is-moof', function () {
+    const audio = new Uint8Array(30).fill(0xff);
+    const video = seiSample(3);
+    const fragment = appendBytes(
+      segmentTypeBox(),
+      fragmentWithMdat(
+        (mdatPayloadOffset) =>
+          movieFragment(
+            trackFragment(2, 0x020000, [
+              trackRun(mdatPayloadOffset, [audio], true),
+            ]),
+            trackFragment(1, 0x020000, [
+              trackRun(mdatPayloadOffset + audio.byteLength, [video], true),
+            ]),
+          ),
+        appendBytes(audio, video),
+      ),
+    );
+
+    expect(seiUuids(fragment, muxedInitData())).to.deep.equal([seiUuid(3)]);
+  });
+
+  it('starts a trun without a data offset at the end of the previous run', function () {
+    const first = seiSample(1);
+    const second = seiSample(2);
+    const fragment = fragmentWithMdat(
+      (mdatPayloadOffset) =>
+        movieFragment(
+          trackFragment(1, 0x020000, [
+            trackRun(mdatPayloadOffset, [first]),
+            trackRun(undefined, [second]),
+          ]),
+        ),
+      appendBytes(first, second),
+    );
+
+    expect(seiUuids(fragment, initData())).to.deep.equal([
+      seiUuid(1),
+      seiUuid(2),
+    ]);
+  });
+
+  it('reads samples relative to the moof when tfhd has a base data offset', function () {
+    // A byte range of a file whose moof is at file position 50000
+    const sample = seiSample(1);
+    const fragment = fragmentWithMdat(
+      (mdatPayloadOffset) =>
+        movieFragment(
+          trackFragment(1, 0x000001, [trackRun(mdatPayloadOffset, [sample])], {
+            baseDataOffset: 50000,
+          }),
+        ),
+      sample,
+    );
+
+    expect(seiUuids(fragment, initData())).to.deep.equal([seiUuid(1)]);
+  });
+
+  it('reads samples relative to the moof when tfhd sets default-base-is-moof', function () {
+    const sample = seiSample(1);
+    const fragment = appendBytes(
+      segmentTypeBox(),
+      fragmentWithMdat(
+        (mdatPayloadOffset) =>
+          movieFragment(
+            trackFragment(1, 0x020000, [trackRun(mdatPayloadOffset, [sample])]),
+          ),
+        sample,
+      ),
+    );
+
+    expect(seiUuids(fragment, initData())).to.deep.equal([seiUuid(1)]);
+  });
+
+  it('reports sample offsets relative to the start of the data it is given', function () {
+    const sample = seiSample(1);
+    const prefix = segmentTypeBox();
+    let mdatOffset = 0;
+    const fragment = appendBytes(
+      prefix,
+      fragmentWithMdat((mdatPayloadOffset) => {
+        mdatOffset = mdatPayloadOffset;
+        return movieFragment(
+          trackFragment(1, 0x020000, [trackRun(mdatPayloadOffset, [sample])]),
+        );
+      }, sample),
+    );
+    const data = appendBytes(new Uint8Array(100), fragment).subarray(100);
+
+    const sampleData = getSampleData(
+      data,
+      initData(),
+      new ChunkMetadata(0, 0, 0),
+      logger,
+    );
+
+    expect(sampleData[1].trun[0].sampleOffset).to.equal(
+      prefix.byteLength + mdatOffset,
+    );
+    expect(seiUuids(data, initData())).to.deep.equal([seiUuid(1)]);
   });
 
   it('remuxVideoOnlyIFrameMoof truncates a partial mdat to the kept samples', function () {
@@ -684,6 +850,126 @@ function initData(): InitData {
     },
   };
   return data;
+}
+
+function muxedInitData(): InitData {
+  const data = initData();
+  data[2] = {
+    timescale: 48000,
+    type: ElementaryStreamTypes.AUDIO,
+    stsd: {
+      codec: 'mp4a.40.2',
+      encrypted: false,
+      supplemental: undefined,
+    },
+    default: {
+      duration: 1024,
+      sampleSize: 0,
+      flags: 0,
+    },
+  };
+  return data;
+}
+
+function segmentTypeBox(): Uint8Array {
+  return MP4.box(
+    0x73747970, // 'styp'
+    new Uint8Array([0x6d, 0x73, 0x64, 0x68]),
+    uint32(0),
+  );
+}
+
+// Length-prefixed AVC SEI NAL unit holding one unregistered user data message
+// whose UUID bytes are all `id`
+function seiSample(id: number): Uint8Array {
+  const nalu = appendBytes(
+    new Uint8Array([0x06, 0x05, 17]),
+    new Uint8Array(16).fill(id),
+    new Uint8Array([id, 0x80]),
+  );
+  return appendBytes(uint32(nalu.length), nalu);
+}
+
+function seiUuid(id: number): string {
+  const byte = id.toString(16).padStart(2, '0');
+  return [4, 2, 2, 2, 6].map((length) => byte.repeat(length)).join('-');
+}
+
+function seiUuids(data: Uint8Array<ArrayBuffer>, init: InitData): string[] {
+  const { samples } = parseSamplesAndTiming(
+    0,
+    {
+      codec: 'avc1.42001e',
+      id: 1,
+      samples: data,
+      timescale: 90000,
+    } as any,
+    init,
+    logger,
+  );
+  return samples.map((sample) => sample.uuid!);
+}
+
+// moof built from the moof-relative offset of the mdat payload, then the mdat
+function fragmentWithMdat(
+  buildMoof: (mdatPayloadOffset: number) => Uint8Array,
+  mdatPayload: Uint8Array,
+): Uint8Array<ArrayBuffer> {
+  const moofSize = buildMoof(0).byteLength;
+  return appendBytes(buildMoof(moofSize + 8), MP4.mdat(mdatPayload));
+}
+
+function movieFragment(...trafs: Uint8Array[]): Uint8Array {
+  return MP4.box(
+    types.moof,
+    MP4.box(types.mfhd, appendBytes(fullBoxHeader(0), uint32(1))),
+    ...trafs,
+  );
+}
+
+function trackFragment(
+  trackId: number,
+  tfhdFlags: number,
+  runs: Uint8Array[],
+  { baseDataOffset = 0 } = {},
+): Uint8Array {
+  return MP4.box(
+    types.traf,
+    MP4.box(
+      types.tfhd,
+      appendBytes(
+        fullBoxHeader(tfhdFlags),
+        uint32(trackId),
+        tfhdFlags & 0x000001 ? uint64(baseDataOffset) : new Uint8Array(0),
+      ),
+    ),
+    MP4.box(types.tfdt, appendBytes(uint32(0), uint32(0))),
+    ...runs,
+  );
+}
+
+function trackRun(
+  dataOffset: number | undefined,
+  samples: Uint8Array[],
+  withSampleFlags = false,
+): Uint8Array {
+  const flags =
+    0x000200 |
+    (dataOffset === undefined ? 0 : 0x000001) |
+    (withSampleFlags ? 0x000400 : 0);
+  return MP4.box(
+    types.trun,
+    appendBytes(
+      fullBoxHeader(flags),
+      uint32(samples.length),
+      dataOffset === undefined ? new Uint8Array(0) : uint32(dataOffset),
+      ...samples.map((sample) =>
+        withSampleFlags
+          ? appendBytes(uint32(sample.byteLength), uint32(0))
+          : uint32(sample.byteLength),
+      ),
+    ),
+  );
 }
 
 function fragmentWithTfhdDefaults(
