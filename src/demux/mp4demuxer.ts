@@ -19,6 +19,7 @@ import {
   hasBoxData,
   parseEmsg,
   parseInitSegment,
+  parseSamples,
   parseSamplesAndTiming,
   RemuxerTrackIdConfig,
   segmentValidRange,
@@ -174,7 +175,7 @@ class MP4Demuxer implements Demuxer {
       videoTrack,
       audioTrack: dummyTrack() as DemuxedAudioTrack,
       id3Track,
-      textTrack,
+      textTrack: dummyTrack() as DemuxedUserdataTrack,
       initData: this.initData,
       sampleData,
     };
@@ -187,19 +188,18 @@ class MP4Demuxer implements Demuxer {
     chunkMeta?: ChunkMetadata,
   ): ParsedSampleData | undefined {
     const initData = this.initData;
-    if (!initData) {
-      textTrack.samples = [];
-      return;
+    if (initData && chunkMeta) {
+      const { samples, sampleData } = parseSamplesAndTiming(
+        timeOffset,
+        videoTrack,
+        initData,
+        this.logger,
+        __USE_IFRAMES__ && chunkMeta.iframe,
+      );
+      textTrack.samples = samples;
+      return sampleData;
     }
-    const { samples, sampleData } = parseSamplesAndTiming(
-      timeOffset,
-      videoTrack,
-      initData,
-      this.logger,
-      __USE_IFRAMES__ && chunkMeta?.iframe,
-    );
-    textTrack.samples = samples;
-    return sampleData;
+    textTrack.samples = parseSamples(timeOffset, videoTrack);
   }
 
   private extractID3Track(
