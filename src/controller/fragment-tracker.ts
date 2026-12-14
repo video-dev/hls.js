@@ -13,9 +13,11 @@ import type { LevelDetails } from '../loader/level-details';
 import type { SourceBufferName } from '../types/buffer';
 import type { ComponentAPI } from '../types/component-api';
 import type {
+  AudioTrackUpdatedData,
   BufferAppendedData,
   FragBufferedData,
   FragLoadedData,
+  LevelUpdatedData,
 } from '../types/events';
 import type {
   FragmentBufferedRange,
@@ -60,6 +62,8 @@ export class FragmentTracker implements ComponentAPI {
       hls.on(Events.BUFFER_APPENDED, this.onBufferAppended, this);
       hls.on(Events.FRAG_BUFFERED, this.onFragBuffered, this);
       hls.on(Events.FRAG_LOADED, this.onFragLoaded, this);
+      hls.on(Events.LEVEL_UPDATED, this.onPlaylistUpdated, this);
+      hls.on(Events.AUDIO_TRACK_UPDATED, this.onPlaylistUpdated, this);
     }
   }
 
@@ -70,6 +74,8 @@ export class FragmentTracker implements ComponentAPI {
       hls.off(Events.BUFFER_APPENDED, this.onBufferAppended, this);
       hls.off(Events.FRAG_BUFFERED, this.onFragBuffered, this);
       hls.off(Events.FRAG_LOADED, this.onFragLoaded, this);
+      hls.off(Events.LEVEL_UPDATED, this.onPlaylistUpdated, this);
+      hls.off(Events.AUDIO_TRACK_UPDATED, this.onPlaylistUpdated, this);
     }
   }
 
@@ -320,6 +326,68 @@ export class FragmentTracker implements ComponentAPI {
     return !!findPart(details?.partList, sn, part.index + 1);
   }
 
+  /**
+   * Re-evaluates fragments buffered in parts while they were fragment hints.
+   * A playlist can list a segment's final part before listing the segment itself.
+   */
+  private detectCompletedFragments(details: LevelDetails) {
+    const { partList } = details;
+    const timeRanges = this.timeRanges;
+    if (!partList || !timeRanges) {
+      return;
+    }
+    for (let i = 0; i < partList.length; i++) {
+      const completedFrag = partList[i].fragment;
+      // Check only the final part of each fragment whose segment is listed
+      if (
+        !completedFrag.relurl ||
+        partList[i + 1]?.fragment === completedFrag
+      ) {
+        continue;
+      }
+      const finalPart = partList[i];
+      const fragmentEntity = this.fragments[getFragmentKey(completedFrag)];
+      if (
+        !fragmentEntity ||
+        // Fragments with a segment URI are checked when their final part is buffered
+        fragmentEntity.body.relurl ||
+        !isPartial(fragmentEntity) ||
+        // Wait until the final part has finished buffering
+        !finalPart.stats.buffering.end ||
+        !allPartsLoaded(partList, i)
+      ) {
+        continue;
+      }
+      const range: FragmentEntity['range'] = Object.create(null);
+      Object.keys(timeRanges).forEach((sourceBufferName: SourceBufferName) => {
+        const streamInfo = completedFrag.elementaryStreams[sourceBufferName];
+        if (streamInfo) {
+          range[sourceBufferName] = this.getBufferedTimes(
+            completedFrag,
+            finalPart,
+            streamInfo.partial === true,
+            timeRanges[sourceBufferName] as TimeRanges,
+          );
+        }
+      });
+      const trackNames = Object.keys(range) as SourceBufferName[];
+      if (
+        !trackNames.length ||
+        trackNames.some(
+          (trackName) =>
+            range[trackName].partial || !range[trackName].time.length,
+        )
+      ) {
+        // Keep tracking the fragment hint to retry on the next playlist update
+        continue;
+      }
+      fragmentEntity.body = completedFrag;
+      fragmentEntity.range = range;
+      this.bufferedEnd(fragmentEntity, completedFrag);
+      this.removeParts(completedFrag.sn - 1, completedFrag.type);
+    }
+  }
+
   public addAsGap(frag: MediaFragment) {
     frag.gap = true;
     this.removeFragment(frag);
@@ -544,6 +612,13 @@ export class FragmentTracker implements ComponentAPI {
     this.detectPartialFragments(data);
   }
 
+  private onPlaylistUpdated(
+    event: Events.LEVEL_UPDATED | Events.AUDIO_TRACK_UPDATED,
+    data: LevelUpdatedData | AudioTrackUpdatedData,
+  ) {
+    this.detectCompletedFragments(data.details);
+  }
+
   private hasFragment(fragment: Fragment): boolean {
     const fragKey = getFragmentKey(fragment);
     return !!this.fragments[fragKey];
@@ -679,6 +754,20 @@ export class FragmentTracker implements ComponentAPI {
       partlist.forEach((part) => part.clearElementaryStreamInfo());
     }
   }
+}
+
+function allPartsLoaded(partList: Part[], finalPartIndex: number): boolean {
+  const frag = partList[finalPartIndex].fragment;
+  for (let i = finalPartIndex; i >= 0 && partList[i].fragment === frag; i--) {
+    const part = partList[i];
+    if (!part.loaded || part.gap) {
+      return false;
+    }
+    if (part.index === 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isPartial(fragmentEntity: FragmentEntity): boolean {
