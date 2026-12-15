@@ -4,6 +4,7 @@ import sinonChai from 'sinon-chai';
 import BufferController, {
   SOURCE_BUFFER_ERROR_NAME,
 } from '../../../src/controller/buffer-controller';
+import { NetworkErrorAction } from '../../../src/controller/error-controller';
 import { FragmentTracker } from '../../../src/controller/fragment-tracker';
 import { ErrorDetails, ErrorTypes } from '../../../src/errors';
 import { Events } from '../../../src/events';
@@ -680,6 +681,578 @@ describe('BufferController with attached media', function () {
         fatal: false,
         errorAction: { action: 0, flags: 0, resolved: true },
       });
+    });
+  });
+
+  describe('QuotaExceededError recovery', function () {
+    const appendBytes = 1000;
+    const nearBaselineBytes = 140 * 1024 * 1024;
+    let playing: MediaFragment;
+    let appendedFragStub: sinon.SinonStub;
+
+    function createMediaFragment(
+      sn: number,
+      start: number,
+      duration: number,
+    ): MediaFragment {
+      const frag = new Fragment(PlaylistLevelType.MAIN, '') as MediaFragment;
+      frag.sn = sn;
+      frag.level = 0;
+      frag.setStart(start);
+      frag.duration = duration;
+      return frag;
+    }
+
+    function quotaError(): DOMException {
+      return new DOMException('SourceBuffer is full', 'QuotaExceededError');
+    }
+
+    function getMockBuffer(type: SourceBufferName): MockSourceBuffer {
+      return getSourceBufferTrack(bufferController, type)
+        ?.buffer as unknown as MockSourceBuffer;
+    }
+
+    function appendVideo(frag: MediaFragment) {
+      hls.trigger(Events.BUFFER_APPENDING, {
+        parent: PlaylistLevelType.MAIN,
+        type: 'video',
+        data: new Uint8Array(appendBytes),
+        frag,
+        part: null,
+        chunkMeta: new ChunkMetadata(frag.level, frag.sn, 0, appendBytes),
+      });
+    }
+
+    function stubEviction(evictEnd: number, bufferedBytes: number) {
+      return sandbox.stub(fragmentTracker, 'getQuotaEviction').returns({
+        bufferedBytes,
+        evictEnd,
+        evictBytes: evictEnd > 0 ? 2000 : 0,
+      });
+    }
+
+    function setPlaybackState(paused: boolean, readyState: number) {
+      (mockMedia as any).paused = paused;
+      (mockMedia as any).readyState = readyState;
+    }
+
+    function bufferFullErrors(): ErrorData[] {
+      return triggerSpy
+        .getCalls()
+        .filter(
+          (call) =>
+            call.args[0] === Events.ERROR &&
+            call.args[1].details === ErrorDetails.BUFFER_FULL_ERROR,
+        )
+        .map((call) => call.args[1] as ErrorData);
+    }
+
+    beforeEach(function () {
+      playing = createMediaFragment(2, 20, 10);
+      appendedFragStub = sandbox
+        .stub(fragmentTracker, 'getAppendedFrag')
+        .returns(playing);
+      mockMedia.__timeUpdate(25);
+    });
+
+    it('evicts the failing SourceBuffer back buffer, then retries the append', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 0, 30);
+      stubEviction(9.75, nearBaselineBytes);
+
+      appendVideo(createMediaFragment(3, 30, 10));
+
+      expect(videoBuffer.remove).to.have.been.calledOnceWith(0, 9.75);
+      videoBuffer.dispatchEvent(new Event('updateend'));
+      expect(videoBuffer.appendBuffer).to.have.been.calledTwice;
+      expect(getMockBuffer('audio').remove).to.not.have.been.called;
+      expect(bufferFullErrors()).to.have.length(0);
+    });
+
+    it('parks and reports a resolved BUFFER_FULL_ERROR when only the playing fragment is buffered', function () {
+      getMockBuffer('video').appendBuffer.throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
+      stubEviction(0, nearBaselineBytes);
+
+      appendVideo(createMediaFragment(3, 30, 10));
+
+      expect(operationQueue.current('video')?.label).to.equal('block-quota');
+      const [error] = bufferFullErrors();
+      expect(error.bufferInfo?.len).to.equal(5);
+      expect(error.bufferInfo?.end).to.equal(30);
+      expect(error.bytes).to.equal(appendBytes);
+      expect(error.level).to.equal(0);
+      expect(error.reason).to.match(
+        /^video segments too large to buffer more than one at a time/,
+      );
+      expect(error.errorAction?.resolved).to.equal(true);
+      expect(error.error.name).to.equal('QuotaExceededError');
+      expect(error.fatal).to.equal(false);
+    });
+
+    it('parks instead of flushing when playback is paused short of the buffer end', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
+      stubEviction(0, nearBaselineBytes);
+      mockMedia.__timeUpdate(29.6);
+      setPlaybackState(true, 2);
+
+      appendVideo(createMediaFragment(3, 30, 10));
+      timers.tick(100);
+
+      expect(videoBuffer.remove).to.not.have.been.called;
+      expect(operationQueue.current('video')?.label).to.equal('block-quota');
+    });
+
+    it('flushes the SourceBuffer and retries at once when playback stalled short of the buffer end', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
+      stubEviction(0, nearBaselineBytes);
+      mockMedia.__timeUpdate(29.6);
+      setPlaybackState(false, 2);
+
+      appendVideo(createMediaFragment(3, 30, 10));
+
+      expect(videoBuffer.remove).to.have.been.calledOnceWith(
+        0,
+        Number.POSITIVE_INFINITY,
+      );
+      videoBuffer.dispatchEvent(new Event('updateend'));
+      expect(videoBuffer.appendBuffer).to.have.been.calledTwice;
+      expect(bufferFullErrors()).to.have.length(0);
+    });
+
+    it('flushes the SourceBuffer once and retries when the playhead is not buffered', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 40, 50);
+      appendedFragStub.returns(null);
+      stubEviction(0, nearBaselineBytes);
+
+      appendVideo(createMediaFragment(5, 50, 10));
+      expect(videoBuffer.remove).to.have.been.calledOnceWith(
+        0,
+        Number.POSITIVE_INFINITY,
+      );
+      videoBuffer.dispatchEvent(new Event('updateend'));
+
+      expect(videoBuffer.remove).to.have.been.calledOnce;
+      expect(videoBuffer.appendBuffer).to.have.been.calledTwice;
+      expect(bufferFullErrors()).to.have.length(1);
+    });
+
+    it('reports a segment that exceeds the quota when the append fails into an empty SourceBuffer', function () {
+      getMockBuffer('video').appendBuffer.throws(quotaError());
+      stubEviction(0, 0);
+
+      appendVideo(createMediaFragment(3, 30, 10));
+
+      const [error] = bufferFullErrors();
+      expect(error.buffer).to.equal(0);
+      expect(error.reason).to.match(
+        /^video segment exceeds SourceBuffer quota/,
+      );
+      expect(error.errorAction?.resolved).to.not.equal(true);
+      expect(error.fatal).to.equal(false);
+      expect(operationQueue.current('video')?.label).to.not.equal(
+        'block-quota',
+      );
+    });
+
+    it('keeps BUFFER_FULL_ERROR non-fatal and leaves errorAction unset for ErrorController at appendErrorMaxRetry', function () {
+      hls.config.appendErrorMaxRetry = 2;
+      getMockBuffer('video').appendBuffer.throws(quotaError());
+      stubEviction(0, 0);
+
+      appendVideo(createMediaFragment(3, 30, 10));
+      appendVideo(createMediaFragment(3, 30, 10));
+
+      const [first, second] = bufferFullErrors();
+      expect(first.fatal).to.equal(false);
+      expect(first.errorAction?.action).to.equal(NetworkErrorAction.DoNothing);
+      expect(first.errorAction?.resolved).to.not.equal(true);
+      expect(second.fatal).to.equal(false);
+      expect(second.errorAction).to.equal(undefined);
+    });
+
+    it('estimates the seconds of the variant the SourceBuffer can hold in buffer', function () {
+      getMockBuffer('video').appendBuffer.throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
+      stubEviction(0, 3000);
+      const frag = createMediaFragment(3, 30, 10);
+      frag.stats.total = appendBytes;
+
+      appendVideo(frag);
+
+      const [error] = bufferFullErrors();
+      expect(error.buffer).to.equal(30);
+    });
+
+    it('scales buffered fragment bytes by the media append share of the chunk', function () {
+      getMockBuffer('video').appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 0, 30);
+      const evictionStub = stubEviction(9.75, nearBaselineBytes);
+      const frag = createMediaFragment(3, 30, 10);
+
+      hls.trigger(Events.BUFFER_APPENDING, {
+        parent: PlaylistLevelType.MAIN,
+        type: 'video',
+        data: new Uint8Array(appendBytes),
+        frag,
+        part: null,
+        chunkMeta: new ChunkMetadata(frag.level, frag.sn, 0, appendBytes * 4),
+        offset: 0,
+      });
+
+      expect(evictionStub.firstCall.args[5]).to.equal(0.25);
+    });
+
+    it('counts whole buffered fragments for init segment appends', function () {
+      getMockBuffer('video').appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 0, 30);
+      const evictionStub = stubEviction(9.75, nearBaselineBytes);
+      const frag = createMediaFragment(3, 30, 10);
+
+      hls.trigger(Events.BUFFER_APPENDING, {
+        parent: PlaylistLevelType.MAIN,
+        type: 'video',
+        data: new Uint8Array(appendBytes),
+        frag,
+        part: null,
+        chunkMeta: new ChunkMetadata(frag.level, frag.sn, 0, appendBytes * 4),
+      });
+
+      expect(evictionStub.firstCall.args[5]).to.equal(1);
+    });
+
+    it('flushes back buffers of all SourceBuffers and notes it in the reason when the estimate is under half the baseline', function () {
+      getMockBuffer('video').appendBuffer.throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
+      setSourceBufferBufferedRange(bufferController, 'audio', 0, 30);
+      stubEviction(0, 4000);
+
+      appendVideo(createMediaFragment(3, 30, 10));
+
+      expect(triggerSpy).to.have.been.calledWith(Events.BUFFER_FLUSHING, {
+        startOffset: 0,
+        endOffset: 19.75,
+        type: 'audio',
+      });
+      expect(getMockBuffer('video').remove).to.not.have.been.called;
+      expect(bufferFullErrors()[0].reason).to.contain(
+        'under half the baseline',
+      );
+    });
+
+    it('leaves other SourceBuffers alone when the estimate is near the baseline', function () {
+      getMockBuffer('video').appendBuffer.throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
+      setSourceBufferBufferedRange(bufferController, 'audio', 0, 30);
+      stubEviction(0, nearBaselineBytes);
+
+      appendVideo(createMediaFragment(3, 30, 10));
+
+      expect(getMockBuffer('audio').remove).to.not.have.been.called;
+    });
+
+    it('evicts and retries when an init segment append hits QuotaExceededError', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 0, 30);
+      stubEviction(9.75, nearBaselineBytes);
+      const initFrag = new Fragment(PlaylistLevelType.MAIN, '');
+      initFrag.sn = 'initSegment';
+
+      hls.trigger(Events.BUFFER_APPENDING, {
+        parent: PlaylistLevelType.MAIN,
+        type: 'video',
+        data: new Uint8Array(appendBytes),
+        frag: initFrag,
+        part: null,
+        chunkMeta: new ChunkMetadata(0, 0, 0, appendBytes),
+      });
+
+      expect(videoBuffer.remove).to.have.been.calledOnceWith(0, 9.75);
+      videoBuffer.dispatchEvent(new Event('updateend'));
+      expect(videoBuffer.appendBuffer).to.have.been.calledTwice;
+    });
+
+    it('removes non-contiguous forward ranges when the back buffer cannot cover the append', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
+      setSourceBufferBufferedRange(bufferController, 'video', 50, 60);
+      stubEviction(0, nearBaselineBytes);
+
+      appendVideo(createMediaFragment(3, 30, 10));
+
+      expect(videoBuffer.remove).to.have.been.calledOnceWith(
+        50,
+        Number.POSITIVE_INFINITY,
+      );
+      videoBuffer.dispatchEvent(new Event('updateend'));
+      expect(videoBuffer.appendBuffer).to.have.been.calledTwice;
+      expect(bufferFullErrors()).to.have.length(0);
+    });
+
+    it('parks and reports the retry when it fails after eviction and only the playing fragment remains', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 0, 30);
+      const evictionStub = stubEviction(0, nearBaselineBytes);
+      evictionStub.onFirstCall().returns({
+        bufferedBytes: nearBaselineBytes,
+        evictEnd: 9.75,
+        evictBytes: 2000,
+      });
+
+      appendVideo(createMediaFragment(3, 30, 10));
+      expect(bufferFullErrors()).to.have.length(0);
+      (videoBuffer.buffered as any)._ranges = [{ start: 9.75, end: 30 }];
+      videoBuffer.dispatchEvent(new Event('updateend'));
+
+      const [error] = bufferFullErrors();
+      expect(error.reason).to.match(/^video segments too large/);
+      expect(error.errorAction?.resolved).to.equal(true);
+      expect(operationQueue.current('video')?.label).to.equal('block-quota');
+      expect(videoBuffer.remove).to.have.been.calledOnce;
+    });
+
+    it('does not remove when the eviction end is at or before the buffered start', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
+      stubEviction(9.75, nearBaselineBytes);
+
+      appendVideo(createMediaFragment(3, 30, 10));
+
+      expect(videoBuffer.remove).to.not.have.been.called;
+      expect(bufferFullErrors()).to.have.length(1);
+    });
+
+    it('parks the append when nothing is evictable and the forward buffer extends past the playing fragment', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 40);
+      stubEviction(0, nearBaselineBytes);
+
+      appendVideo(createMediaFragment(4, 40, 10));
+
+      expect(operationQueue.current('video')?.label).to.equal('block-quota');
+      expect(videoBuffer.appendBuffer).to.have.been.calledOnce;
+      const [error] = bufferFullErrors();
+      expect(error.reason).to.match(/^video SourceBuffer full/);
+      expect(error.errorAction?.resolved).to.equal(true);
+    });
+
+    it('releases a parked append when playback stalls at the buffer end: flushes the SourceBuffer, then retries', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
+      stubEviction(0, nearBaselineBytes);
+      appendVideo(createMediaFragment(3, 30, 10));
+
+      mockMedia.__timeUpdate(29.9);
+      setPlaybackState(false, 4);
+      timers.tick(100);
+      expect(videoBuffer.remove).to.not.have.been.called;
+      expect(operationQueue.current('video')?.label).to.equal('block-quota');
+
+      setPlaybackState(false, 2);
+      timers.tick(100);
+
+      expect(videoBuffer.remove).to.have.been.calledOnceWith(
+        0,
+        Number.POSITIVE_INFINITY,
+      );
+      videoBuffer.dispatchEvent(new Event('updateend'));
+      expect(videoBuffer.appendBuffer).to.have.been.calledTwice;
+    });
+
+    it('does not park an append when ErrorController switches to a lower level', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
+      stubEviction(0, nearBaselineBytes);
+      hls.on(Events.ERROR, (event, data) => {
+        data.errorAction = {
+          action: NetworkErrorAction.SendAlternateToPenaltyBox,
+          flags: 0,
+          nextAutoLevel: 1,
+        };
+      });
+      const timerCount = timers.countTimers();
+
+      appendVideo(createMediaFragment(3, 30, 10));
+
+      expect(operationQueue.current('video')?.label).to.not.equal(
+        'block-quota',
+      );
+      expect(timers.countTimers()).to.equal(timerCount);
+      timers.tick(100);
+      expect(videoBuffer.remove).to.not.have.been.called;
+      expect(videoBuffer.appendBuffer).to.have.been.calledOnce;
+    });
+
+    it('stops checking once no append is parked', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
+      stubEviction(0, nearBaselineBytes);
+      const timerCount = timers.countTimers();
+      appendVideo(createMediaFragment(3, 30, 10));
+      expect(timers.countTimers()).to.equal(timerCount + 1);
+
+      mockMedia.__timeUpdate(40);
+      timers.tick(100);
+
+      expect(operationQueue.current('video')?.label).to.not.equal(
+        'block-quota',
+      );
+      expect(timers.countTimers()).to.equal(timerCount);
+    });
+
+    it('releases a parked append on the next check once the back buffer is evictable', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 40);
+      const evictionStub = stubEviction(0, nearBaselineBytes);
+      appendVideo(createMediaFragment(4, 40, 10));
+
+      evictionStub.returns({
+        bufferedBytes: nearBaselineBytes,
+        evictEnd: 29.75,
+        evictBytes: 2000,
+      });
+      timers.tick(100);
+
+      expect(videoBuffer.remove).to.have.been.calledOnceWith(0, 29.75);
+      videoBuffer.dispatchEvent(new Event('updateend'));
+      expect(videoBuffer.appendBuffer).to.have.been.calledTwice;
+    });
+
+    it('flushes the SourceBuffer and retries a parked append when a seek lands inside its fragment', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 40);
+      stubEviction(0, nearBaselineBytes);
+      appendVideo(createMediaFragment(4, 40, 10));
+      expect(operationQueue.current('video')?.label).to.equal('block-quota');
+
+      appendedFragStub.returns(null);
+      mockMedia.__timeUpdate(45);
+      timers.tick(100);
+
+      expect(videoBuffer.remove).to.have.been.calledOnceWith(
+        0,
+        Number.POSITIVE_INFINITY,
+      );
+      videoBuffer.dispatchEvent(new Event('updateend'));
+      expect(videoBuffer.appendBuffer).to.have.been.calledTwice;
+    });
+
+    it('drops a parked append that a seek past its fragment no longer needs', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 40);
+      stubEviction(0, nearBaselineBytes);
+      const removeFragmentSpy = sandbox.spy(fragmentTracker, 'removeFragment');
+      const frag = createMediaFragment(4, 40, 10);
+      appendVideo(frag);
+
+      appendedFragStub.returns(null);
+      mockMedia.__timeUpdate(80);
+      timers.tick(100);
+
+      expect(videoBuffer.appendBuffer).to.have.been.calledOnce;
+      expect(removeFragmentSpy).to.have.been.calledWith(frag);
+      expect(operationQueue.current('video')?.label).to.not.equal(
+        'block-quota',
+      );
+      expect(bufferFullErrors()).to.have.length(1);
+    });
+
+    it('drops a parked append after a backward seek to just before the buffer start, without evicting buffered media', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 40);
+      stubEviction(0, nearBaselineBytes);
+      appendVideo(createMediaFragment(4, 40, 10));
+
+      appendedFragStub.returns(null);
+      mockMedia.__timeUpdate(18);
+      timers.tick(100);
+
+      expect(videoBuffer.appendBuffer).to.have.been.calledOnce;
+      expect(videoBuffer.remove).to.not.have.been.called;
+      expect(operationQueue.current('video')?.label).to.not.equal(
+        'block-quota',
+      );
+      expect(bufferFullErrors()).to.have.length(1);
+    });
+
+    it('drops a parked append when a flush leaves the playhead buffer short of its fragment', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 40);
+      stubEviction(0, nearBaselineBytes);
+      appendVideo(createMediaFragment(4, 40, 10));
+
+      hls.trigger(Events.BUFFER_FLUSHING, {
+        startOffset: 30,
+        endOffset: Number.POSITIVE_INFINITY,
+        type: 'video',
+      });
+      (videoBuffer.buffered as any)._ranges = [{ start: 20, end: 30 }];
+      videoBuffer.dispatchEvent(new Event('updateend'));
+
+      expect(videoBuffer.appendBuffer).to.have.been.calledOnce;
+      expect(operationQueue.current('video')?.label).to.not.equal(
+        'block-quota',
+      );
+    });
+
+    it('runs a flush ahead of a parked append, then re-checks the park', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 40);
+      stubEviction(0, nearBaselineBytes);
+      appendVideo(createMediaFragment(4, 40, 10));
+
+      hls.trigger(Events.BUFFER_FLUSHING, {
+        startOffset: 0,
+        endOffset: Number.POSITIVE_INFINITY,
+        type: 'video',
+      });
+      expect(videoBuffer.remove).to.have.been.calledOnceWith(
+        0,
+        Number.POSITIVE_INFINITY,
+      );
+      videoBuffer.dispatchEvent(new Event('updateend'));
+
+      expect(operationQueue.current('video')?.label).to.equal('block-quota');
+      expect(videoBuffer.appendBuffer).to.have.been.calledOnce;
+    });
+
+    it('evicts again after the queue is reset while an append was parked', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 0, 40);
+      const evictionStub = stubEviction(0, nearBaselineBytes);
+      appendVideo(createMediaFragment(4, 40, 10));
+      (bufferController as any).resetQueue();
+      evictionStub.returns({
+        bufferedBytes: nearBaselineBytes,
+        evictEnd: 9.75,
+        evictBytes: 2000,
+      });
+
+      appendVideo(createMediaFragment(4, 40, 10));
+
+      expect(videoBuffer.remove).to.have.been.calledOnceWith(0, 9.75);
     });
   });
 

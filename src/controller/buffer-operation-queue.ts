@@ -74,7 +74,7 @@ export default class BufferOperationQueue {
         if (label === 'async-blocker' || label === 'async-blocker-prepend') {
           queue[0].execute();
           queue.splice(0, 1);
-        } else if (label === 'block-audio') {
+        } else if (label === 'block-audio' || label === 'block-quota') {
           queue.splice(0, 1);
         }
       },
