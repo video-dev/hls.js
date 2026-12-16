@@ -2,6 +2,18 @@ const asyncKeywordConstraintMsg =
   'The async keyword adds a `regenerator` dependency in the hls.js ES5 output not allowed in v1 due to bundle size constraints.';
 const selfVsWindowGlobalMsg =
   'Use `self` instead of `window` to access the global context everywhere (including workers).';
+// Bare references to these resolve to `window` properties that TypeScript's DOM lib declares
+const confusingBrowserGlobals = [
+  'closed',
+  'event',
+  'length',
+  'name',
+  'origin',
+  'parent',
+  'status',
+  'stop',
+  'top',
+];
 const arrayIncludesCompatibilityMsg =
   'Usage of Array includes method is restricted for compatibility. Use Array indexOf instead. (For String includes, suppress this with an eslint-disable comment.)';
 const searchParamsSetMsg =
@@ -63,6 +75,10 @@ module.exports = {
       { name: 'SourceBuffer', message: 'Use `self.SourceBuffer`' },
       { name: 'setTimeout', message: 'Use `self.setTimeout`' },
       { name: 'setInterval', message: 'Use `self.setInterval`' },
+      ...confusingBrowserGlobals.map((name) => ({
+        name,
+        message: `\`${name}\` is not declared here and resolves to \`window.${name}\``,
+      })),
     ],
 
     'import/first': 1,
