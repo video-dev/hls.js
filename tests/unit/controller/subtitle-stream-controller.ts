@@ -18,6 +18,7 @@ import {
 } from '../../../src/loader/fragment';
 import KeyLoader from '../../../src/loader/key-loader';
 import { LevelDetails } from '../../../src/loader/level-details';
+import M3U8Parser from '../../../src/loader/m3u8-parser';
 import { PlaylistLevelType } from '../../../src/types/loader';
 import { AttrList } from '../../../src/utils/attr-list';
 
@@ -195,6 +196,81 @@ describe('SubtitleStreamController', function () {
       });
       expect(subtitleStreamController.levels[0]).to.not.exist;
       expect(subtitleStreamController.setInterval).to.not.have.been.called;
+    });
+  });
+
+  describe('live subtitle playlist arriving before the main playlist', function () {
+    let subtitleDetails;
+    let mainDetails;
+    let updated;
+
+    beforeEach(function () {
+      subtitleStreamController.levels = [
+        { id: 0, attrs: new AttrList({ 'GROUP-ID': 'subs' }) },
+      ];
+      subtitleStreamController.currentTrackId = 0;
+      updated = sinon.spy();
+      hls.on(Events.SUBTITLE_TRACK_UPDATED, updated);
+      const playlist = (type: PlaylistLevelType, segment: string) =>
+        M3U8Parser.parseLevelPlaylist(
+          `#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\n${segment}\n`,
+          'https://example.test/playlist.m3u8',
+          0,
+          type,
+          0,
+          {},
+        );
+      mainDetails = playlist(PlaylistLevelType.MAIN, 'video.ts');
+      subtitleDetails = playlist(PlaylistLevelType.SUBTITLE, 'subs.vtt');
+      hls.trigger(Events.SUBTITLE_TRACK_LOADED, {
+        id: 0,
+        groupId: 'subs',
+        details: subtitleDetails,
+      });
+    });
+
+    it('processes the pending playlist once a usable main playlist is loaded', function () {
+      expect(updated).not.to.have.been.called;
+      const failedDelta = new LevelDetails('');
+      failedDelta.deltaUpdateFailed = true;
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: failedDelta,
+      });
+      expect(updated).not.to.have.been.called;
+
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: mainDetails,
+      });
+      expect(updated).to.have.been.calledOnce;
+      expect(subtitleStreamController.levels[0].details).to.equal(
+        subtitleDetails,
+      );
+
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: mainDetails,
+      });
+      expect(updated).to.have.been.calledOnce;
+    });
+
+    it('discards the pending playlist if the same track number is selected again', function () {
+      hls.trigger(Events.SUBTITLE_TRACK_SWITCH, { id: -1 });
+      hls.trigger(Events.SUBTITLE_TRACK_SWITCH, { id: 0 });
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: mainDetails,
+      });
+      expect(updated).not.to.have.been.called;
+      expect(subtitleStreamController.levels[0].details).to.be.undefined;
+    });
+
+    it('discards the pending playlist on a new source', function () {
+      subtitleStreamController.onManifestLoading();
+      subtitleStreamController.levels = [
+        { id: 0, attrs: new AttrList({ 'GROUP-ID': 'subs' }) },
+      ];
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: mainDetails,
+      });
+      expect(updated).not.to.have.been.called;
     });
   });
 
