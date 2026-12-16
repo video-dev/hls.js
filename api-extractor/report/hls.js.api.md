@@ -355,7 +355,7 @@ export abstract class BaseLoader implements Loader<LoaderContext> {
     // (undocumented)
     protected abstract resetInternalLoader(): void;
     // (undocumented)
-    protected retry(retryConfig: RetryConfig): void;
+    protected retry(retryConfig: RetryConfig, loaderResponse?: LoaderResponse): void;
     // (undocumented)
     protected retryDelay: number;
     // (undocumented)

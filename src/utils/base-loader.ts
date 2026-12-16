@@ -7,6 +7,7 @@ import type {
   LoaderCallbacks,
   LoaderConfiguration,
   LoaderContext,
+  LoaderResponse,
 } from '../types/loader';
 import type { NullableNetworkDetails } from '../types/network-details';
 
@@ -74,10 +75,14 @@ export default abstract class BaseLoader implements Loader<LoaderContext> {
     }
   }
 
-  protected retry(retryConfig: RetryConfig): void {
+  protected retry(
+    retryConfig: RetryConfig,
+    loaderResponse?: LoaderResponse,
+  ): void {
     const { context, stats } = this;
     this.retryDelay = getRetryDelay(retryConfig, stats.retry);
     stats.retry++;
+    const status = loaderResponse?.code;
     logger.warn(
       `${
         status ? 'HTTP Status ' + status : 'Timeout'

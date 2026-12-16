@@ -222,7 +222,7 @@ class XhrLoader extends BaseLoader {
           code: status,
         };
         if (shouldRetry(retryConfig, retryCount, false, response)) {
-          this.retry(retryConfig);
+          this.retry(retryConfig, response);
         } else {
           logger.error(`${status} while loading ${context.url}`);
           this.callbacks?.onError(
