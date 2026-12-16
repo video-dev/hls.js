@@ -1,4 +1,5 @@
 import { expect, use } from 'chai';
+import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import {
   FragmentState,
@@ -6,12 +7,18 @@ import {
 } from '../../../src/controller/fragment-tracker';
 import { Events } from '../../../src/events';
 import Hls from '../../../src/hls';
-import { ElementaryStreamTypes, Fragment } from '../../../src/loader/fragment';
+import {
+  ElementaryStreamTypes,
+  Fragment,
+  Part,
+} from '../../../src/loader/fragment';
 import { LoadStats } from '../../../src/loader/load-stats';
 import { PlaylistLevelType } from '../../../src/types/loader';
 import { ChunkMetadata } from '../../../src/types/transmuxer';
+import { AttrList } from '../../../src/utils/attr-list';
 import { userAgentChromeVersion } from '../../../src/utils/user-agent';
 import type { MediaFragment } from '../../../src/loader/fragment';
+import type { LevelDetails } from '../../../src/loader/level-details';
 import type {
   BufferAppendedData,
   BufferFlushingData,
@@ -70,6 +77,11 @@ describe('FragmentTracker', function () {
   describe('getState', function () {
     const hls = new Hls({});
     const fragmentTracker = new FragmentTracker(hls);
+    const sandbox = sinon.createSandbox();
+
+    afterEach(function () {
+      sandbox.restore();
+    });
 
     const addFragment = function (): Fragment {
       const fragment = createMockFragment(
@@ -169,6 +181,198 @@ describe('FragmentTracker', function () {
       expect(fragmentTracker.getState(fragment)).to.equal(
         FragmentState.NOT_LOADED,
       );
+    });
+
+    it('detects a partial fragment until its final part is buffered', function () {
+      const fragment = addFragment() as MediaFragment;
+      const part = new Part(new AttrList('DURATION=0.9'), fragment, '', 0);
+      // shorter than the tracker's buffer padding
+      const finalPart = new Part(
+        new AttrList('DURATION=0.1'),
+        fragment,
+        '',
+        1,
+        part,
+      );
+      // playlist lists both parts of the completed fragment
+      const levels = [{ details: { partList: [part, finalPart] } }];
+      sandbox.stub(hls, 'levels').get(() => levels);
+
+      // the tracker's buffer padding must be larger than the final part's duration
+      expect(finalPart.duration).to.be.lessThan(
+        // eslint-disable-next-line dot-notation -- allow access to private field
+        fragmentTracker['bufferPadding'],
+      );
+
+      const bufferPart = (p: Part) => {
+        hls.trigger(Events.FRAG_LOADED, {
+          ...createFragLoadedData(fragment),
+          part: p,
+        });
+        hls.trigger(
+          Events.BUFFER_APPENDED,
+          createBufferAppendedData([{ startPTS: 0, endPTS: p.end }]),
+        );
+        hls.trigger(Events.FRAG_BUFFERED, {
+          ...createFragBufferedData(fragment),
+          part: p,
+        });
+      };
+
+      bufferPart(part);
+      expect(fragmentTracker.getState(fragment)).to.equal(
+        FragmentState.PARTIAL,
+      );
+
+      bufferPart(finalPart);
+      expect(fragmentTracker.getState(fragment)).to.equal(FragmentState.OK);
+    });
+
+    describe('segment listed after its final part', function () {
+      const types = [ElementaryStreamTypes.AUDIO, ElementaryStreamTypes.VIDEO];
+      let levels: { details: { partList: Part[] } }[];
+
+      const createFragmentWithParts = (sn: number, relurl?: string) => {
+        const fragment = createMockFragment(
+          {
+            startPTS: 0,
+            endPTS: 1,
+            sn,
+            level: 0,
+            type: PlaylistLevelType.MAIN,
+          },
+          types,
+        ) as MediaFragment;
+        fragment.relurl = relurl;
+        const part = new Part(new AttrList('DURATION=0.9'), fragment, '', 0);
+        // Keep the final part shorter than the tracker's buffer padding
+        const finalPart = new Part(
+          new AttrList('DURATION=0.1'),
+          fragment,
+          '',
+          1,
+          part,
+        );
+        return { fragment, parts: [part, finalPart] };
+      };
+      // List the hint's completed segment, preserving part state as mergeDetails does
+      const listSegment = (hintParts: Part[]) => {
+        const completed = createFragmentWithParts(
+          hintParts[0].fragment.sn,
+          'segment.m4s',
+        );
+        completed.parts.forEach((part, i) => {
+          part.elementaryStreams = hintParts[i].elementaryStreams;
+          part.stats = hintParts[i].stats;
+        });
+        return completed;
+      };
+      const setPlaylist = (partList: Part[]) => {
+        levels[0].details.partList = partList;
+        // Notify only the tracker because these mock playlists omit other LevelDetails fields
+        // eslint-disable-next-line dot-notation -- allow access to private method
+        fragmentTracker['onPlaylistUpdated'](Events.LEVEL_UPDATED, {
+          details: levels[0].details as unknown as LevelDetails,
+          level: 0,
+        });
+      };
+      const loadPart = (part: Part) => {
+        hls.trigger(Events.FRAG_LOADED, {
+          ...createFragLoadedData(part.fragment),
+          part,
+        });
+        part.elementaryStreams[ElementaryStreamTypes.VIDEO] = {
+          startPTS: part.start,
+          endPTS: part.end,
+          startDTS: part.start,
+          endDTS: part.end,
+        };
+      };
+      const bufferPart = (part: Part) => {
+        hls.trigger(Events.BUFFER_APPENDED, {
+          ...createBufferAppendedData([{ startPTS: 0, endPTS: part.end }]),
+          part,
+        });
+        part.stats.buffering.end = 1;
+        hls.trigger(Events.FRAG_BUFFERED, {
+          ...createFragBufferedData(part.fragment),
+          part,
+        });
+      };
+      // Buffer all parts before the playlist lists the segment itself
+      const bufferFragmentHint = (sn: number) => {
+        const hint = createFragmentWithParts(sn);
+        setPlaylist(hint.parts);
+        hint.parts.forEach((part) => {
+          loadPart(part);
+          bufferPart(part);
+        });
+        return hint;
+      };
+
+      beforeEach(function () {
+        levels = [{ details: { partList: [] } }];
+        sandbox.stub(hls, 'levels').get(() => levels);
+      });
+
+      it('is loaded when its parts are buffered', function () {
+        // eslint-disable-next-line dot-notation -- allow access to private method
+        const listener = fragmentTracker['onPlaylistUpdated'];
+        expect(hls.listeners(Events.LEVEL_UPDATED)).to.include(listener);
+        expect(hls.listeners(Events.AUDIO_TRACK_UPDATED)).to.include(listener);
+
+        const hint = bufferFragmentHint(12);
+        expect(fragmentTracker.getState(hint.fragment)).to.equal(
+          FragmentState.PARTIAL,
+        );
+
+        // List the completed segment without appending any more parts
+        const completed = listSegment(hint.parts);
+        setPlaylist(completed.parts);
+        expect(fragmentTracker.getState(completed.fragment)).to.equal(
+          FragmentState.OK,
+        );
+      });
+
+      it('remains partial when it is not in the buffer', function () {
+        const hint = bufferFragmentHint(22);
+        // Move the buffered range beyond the fragment
+        hls.trigger(
+          Events.BUFFER_APPENDED,
+          createBufferAppendedData([{ startPTS: 5, endPTS: 6 }]),
+        );
+
+        const completed = listSegment(hint.parts);
+        setPlaylist(completed.parts);
+        expect(fragmentTracker.getState(completed.fragment)).to.equal(
+          FragmentState.PARTIAL,
+        );
+      });
+
+      it('is loaded on the next update when listed while its final part is appended', function () {
+        const hint = createFragmentWithParts(32);
+        const [part, finalPart] = hint.parts;
+        setPlaylist(hint.parts);
+
+        // Load the final part before the preceding part finishes buffering
+        loadPart(part);
+        loadPart(finalPart);
+        bufferPart(part);
+
+        // List the completed segment before the final part finishes buffering
+        const completed = listSegment(hint.parts);
+        setPlaylist(completed.parts);
+        expect(fragmentTracker.getState(completed.fragment)).to.equal(
+          FragmentState.PARTIAL,
+        );
+
+        // Finish buffering the final part before the next playlist update
+        bufferPart(finalPart);
+        setPlaylist(completed.parts);
+        expect(fragmentTracker.getState(completed.fragment)).to.equal(
+          FragmentState.OK,
+        );
+      });
     });
   });
 

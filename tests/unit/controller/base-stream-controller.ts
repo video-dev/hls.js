@@ -13,6 +13,7 @@ import { LoadError } from '../../../src/loader/fragment-loader';
 import KeyLoader from '../../../src/loader/key-loader';
 import { LevelDetails } from '../../../src/loader/level-details';
 import { LevelKey } from '../../../src/loader/level-key';
+import M3U8Parser from '../../../src/loader/m3u8-parser';
 import { PlaylistLevelType } from '../../../src/types/loader';
 import { BufferHelper } from '../../../src/utils/buffer-helper';
 import { TimeRangesMock } from '../../mocks/time-ranges.mock';
@@ -200,6 +201,61 @@ describe('BaseStreamController', function () {
       refuse(frag, part);
       expect(fragmentTracker.addAsGap).to.have.been.calledOnceWith(frag);
       expect(part.gap).to.equal(false);
+    });
+  });
+
+  describe('getNextPart', function () {
+    it('loads the next part when preceding parts overrun their playlist durations', function () {
+      const details = M3U8Parser.parseLevelPlaylist(
+        `#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-PART-INF:PART-TARGET=0.6
+#EXT-X-MEDIA-SEQUENCE:1
+#EXT-X-PART:DURATION=0.56,URI="1.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.56,URI="1.1.m4s"
+#EXT-X-PART:DURATION=0.56,URI="1.2.m4s"
+#EXT-X-PART:DURATION=0.1,URI="1.3.m4s"
+#EXTINF:1.78,
+1.m4s
+#EXT-X-PART:DURATION=0.56,URI="2.0.m4s",INDEPENDENT=YES`,
+        'http://example.com/playlist.m3u8',
+        0,
+        PlaylistLevelType.MAIN,
+        0,
+        null,
+      );
+      const partList = details.partList as Part[];
+      const frag = details.fragments[0];
+      const nextFrag = details.fragmentHint as MediaFragment;
+      // The first three parts are loaded. Each has 0.6s of media, so they end at 1.8,
+      // which is past the playlist start time of the next segment (1.78).
+      partList.slice(0, 3).forEach((part, i) => {
+        const startPTS = i * 0.6;
+        const endPTS = startPTS + 0.6;
+        part.elementaryStreams.video = {
+          startPTS,
+          endPTS,
+          startDTS: startPTS,
+          endDTS: endPTS,
+        };
+      });
+      const unloadedPartIndex = 3;
+      const nextFragPartIndex = 4;
+      expect(
+        baseStreamController.getNextPart(partList, nextFrag, 1.8),
+      ).to.equal(unloadedPartIndex);
+      // The unloaded part is expected to span 1.8 to 1.9
+      expect(
+        baseStreamController.getNextPart(partList, nextFrag, 1.85),
+      ).to.equal(unloadedPartIndex);
+      // The result is the same when the segment of the unloaded part is passed in
+      expect(baseStreamController.getNextPart(partList, frag, 1.8)).to.equal(
+        unloadedPartIndex,
+      );
+      // A part of the next segment is selected once the target reaches the end of the unloaded part
+      expect(
+        baseStreamController.getNextPart(partList, nextFrag, 1.9),
+      ).to.equal(nextFragPartIndex);
     });
   });
 

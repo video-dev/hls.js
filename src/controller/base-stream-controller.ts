@@ -1788,10 +1788,13 @@ export default class BaseStreamController
     let nextPart = -1;
     let contiguous = false;
     let independentAttrOmitted = true;
+    // Calculated from parts: loaded parts can run longer than their declared playlist durations
+    let prevPartEnd = 0;
     for (let i = 0, len = partList.length; i < len; i++) {
       const part = partList[i];
       independentAttrOmitted = independentAttrOmitted && !part.independent;
-      if (nextPart > -1 && targetBufferTime < part.start) {
+      const partStart = Math.max(part.start, prevPartEnd);
+      if (nextPart > -1 && targetBufferTime < partStart) {
         break;
       }
       const loaded = part.loaded || part.gap;
@@ -1804,6 +1807,10 @@ export default class BaseStreamController
         nextPart = i;
       }
       contiguous = loaded && !part.gap;
+      prevPartEnd = Math.max(
+        partStart + part.duration,
+        this.getPartEndPTS(part),
+      );
     }
     const part = partList[nextPart];
     if (part && part.fragment !== frag) {
@@ -1812,6 +1819,15 @@ export default class BaseStreamController
       );
     }
     return nextPart;
+  }
+
+  private getPartEndPTS(part: Part): number {
+    const { audio, video, audiovideo } = part.elementaryStreams;
+    return Math.max(
+      audio?.endPTS || 0,
+      video?.endPTS || 0,
+      audiovideo?.endPTS || 0,
+    );
   }
 
   private loadedEndOfParts(
