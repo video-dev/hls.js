@@ -193,7 +193,7 @@ class FetchLoader extends BaseLoader {
           code,
         };
         if (shouldRetry(retryConfig, retryCount, false, response)) {
-          this.retry(retryConfig);
+          this.retry(retryConfig, response);
         } else {
           logger.error(`${code} while loading ${context.url}`);
           this.callbacks?.onError(
