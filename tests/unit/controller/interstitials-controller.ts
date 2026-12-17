@@ -1342,6 +1342,51 @@ fileSequence3.mp4
       );
     });
 
+    it('should not schedule an asset that starts at the playout limit', function () {
+      const playlist = `#EXTM3U
+#EXT-X-TARGETDURATION:10
+#EXT-X-VERSION:7
+#EXT-X-MEDIA-SEQUENCE:1
+#EXT-X-PROGRAM-DATE-TIME:2024-02-23T15:00:00.000Z
+#EXT-X-MAP:URI="fileSequence0.mp4"
+#EXTINF:10,
+fileSequence1.mp4
+#EXT-X-DATERANGE:ID="mid-10",CLASS="com.apple.hls.interstitial",START-DATE="2024-02-23T15:00:10.000Z",X-ASSET-LIST="https://example.com/mid.json",X-PLAYOUT-LIMIT=40
+#EXTINF:10,
+fileSequence2.mp4
+#EXT-X-ENDLIST`;
+      attachMediaToHls();
+      setLoadedLevelDetails(playlist);
+      const interstitials = interstitialsController.interstitialsManager;
+      if (!interstitials) {
+        expect(interstitials, 'interstitialsManager').to.be.an('object');
+        return;
+      }
+      const interstitial = interstitials.events[0];
+      interstitial.assetListResponse = {
+        ASSETS: [20, 20, 20].map((d, i) => ({
+          URI: `https://example.com/ad${i}.m3u8`,
+          DURATION: `${d}`,
+        })),
+      };
+      hls.trigger(Events.ASSET_LIST_LOADED, {
+        event: interstitial,
+        assetListResponse: interstitial.assetListResponse,
+        networkDetails: new Response('ok'),
+      });
+      expect(interstitial.assetList.map((a) => a.startOffset)).to.deep.equal([
+        0, 20, 40,
+      ]);
+      expect(interstitial.isAssetPastPlayoutLimit(1)).to.equal(
+        false,
+        'asset starting at 20 s, before the limit',
+      );
+      expect(interstitial.isAssetPastPlayoutLimit(2)).to.equal(
+        true,
+        'asset starting at 40 s, on the limit',
+      );
+    });
+
     it('should resume at start plus resumption-offset (start + duration and attach after level updated)', function () {
       const playlist = `#EXTM3U
 #EXT-X-TARGETDURATION:10
