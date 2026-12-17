@@ -910,25 +910,7 @@ describe('BufferController with attached media', function () {
       expect(evictionStub.firstCall.args[5]).to.equal(0.25);
     });
 
-    it('counts whole buffered fragments for init segment appends', function () {
-      getMockBuffer('video').appendBuffer.onFirstCall().throws(quotaError());
-      setSourceBufferBufferedRange(bufferController, 'video', 0, 30);
-      const evictionStub = stubEviction(9.75, nearBaselineBytes);
-      const frag = createMediaFragment(3, 30, 10);
-
-      hls.trigger(Events.BUFFER_APPENDING, {
-        parent: PlaylistLevelType.MAIN,
-        type: 'video',
-        data: new Uint8Array(appendBytes),
-        frag,
-        part: null,
-        chunkMeta: new ChunkMetadata(frag.level, frag.sn, 0, appendBytes * 4),
-      });
-
-      expect(evictionStub.firstCall.args[5]).to.equal(1);
-    });
-
-    it('flushes back buffers of all SourceBuffers and notes it in the reason when the estimate is under half the baseline', function () {
+    it('flushes the other SourceBuffers back buffers and notes it in the reason when the estimate is under half the baseline', function () {
       getMockBuffer('video').appendBuffer.throws(quotaError());
       setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
       setSourceBufferBufferedRange(bufferController, 'audio', 0, 30);
@@ -943,8 +925,52 @@ describe('BufferController with attached media', function () {
       });
       expect(getMockBuffer('video').remove).to.not.have.been.called;
       expect(bufferFullErrors()[0].reason).to.contain(
-        'under half the baseline',
+        'under half the expected quota',
       );
+    });
+
+    it('counts whole buffered fragments for flush chunk appends', function () {
+      getMockBuffer('video').appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 0, 30);
+      const evictionStub = stubEviction(9.75, nearBaselineBytes);
+      const frag = createMediaFragment(3, 30, 10);
+      frag.stats.total = appendBytes * 10;
+
+      hls.trigger(Events.BUFFER_APPENDING, {
+        parent: PlaylistLevelType.MAIN,
+        type: 'video',
+        data: new Uint8Array(appendBytes),
+        frag,
+        part: null,
+        chunkMeta: new ChunkMetadata(frag.level, frag.sn, 1, 0),
+        offset: 0,
+      });
+
+      expect(evictionStub.firstCall.args[5]).to.equal(1);
+    });
+
+    it('flushes the failing SourceBuffer back buffer ahead of its retry when the estimate is under half the baseline', function () {
+      const videoBuffer = getMockBuffer('video');
+      videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 0, 40);
+      setSourceBufferBufferedRange(bufferController, 'audio', 0, 40);
+      stubEviction(0, 4000);
+
+      appendVideo(createMediaFragment(4, 40, 10));
+
+      expect(videoBuffer.remove).to.have.been.calledOnceWith(0, 19.75);
+      expect(triggerSpy).to.have.been.calledWith(Events.BUFFER_FLUSHING, {
+        startOffset: 0,
+        endOffset: 19.75,
+        type: 'audio',
+      });
+      expect(triggerSpy).to.not.have.been.calledWithMatch(
+        Events.BUFFER_FLUSHING,
+        { type: 'video' },
+      );
+      videoBuffer.dispatchEvent(new Event('updateend'));
+      expect(videoBuffer.appendBuffer).to.have.been.calledTwice;
+      expect(bufferFullErrors()).to.have.length(0);
     });
 
     it('leaves other SourceBuffers alone when the estimate is near the baseline', function () {
@@ -962,7 +988,7 @@ describe('BufferController with attached media', function () {
       const videoBuffer = getMockBuffer('video');
       videoBuffer.appendBuffer.onFirstCall().throws(quotaError());
       setSourceBufferBufferedRange(bufferController, 'video', 0, 30);
-      stubEviction(9.75, nearBaselineBytes);
+      const evictionStub = stubEviction(9.75, nearBaselineBytes);
       const initFrag = new Fragment(PlaylistLevelType.MAIN, '');
       initFrag.sn = 'initSegment';
 
@@ -975,6 +1001,8 @@ describe('BufferController with attached media', function () {
         chunkMeta: new ChunkMetadata(0, 0, 0, appendBytes),
       });
 
+      // Init segments say nothing about the media split between SourceBuffers
+      expect(evictionStub.firstCall.args[5]).to.equal(1);
       expect(videoBuffer.remove).to.have.been.calledOnceWith(0, 9.75);
       videoBuffer.dispatchEvent(new Event('updateend'));
       expect(videoBuffer.appendBuffer).to.have.been.calledTwice;
@@ -1095,6 +1123,37 @@ describe('BufferController with attached media', function () {
       timers.tick(100);
       expect(videoBuffer.remove).to.not.have.been.called;
       expect(videoBuffer.appendBuffer).to.have.been.calledOnce;
+    });
+
+    it('does not park an append when an error listener resets the queue', function () {
+      getMockBuffer('video').appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 40);
+      stubEviction(0, nearBaselineBytes);
+      hls.on(Events.ERROR, () => (bufferController as any).resetQueue());
+      const timerCount = timers.countTimers();
+
+      appendVideo(createMediaFragment(4, 40, 10));
+
+      expect(
+        (bufferController as any).operationQueue.current('video')?.label,
+      ).to.not.equal('block-quota');
+      expect(timers.countTimers()).to.equal(timerCount);
+    });
+
+    it('does not park an append when the MediaSource requires a reset', function () {
+      getMockBuffer('video').appendBuffer.onFirstCall().throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 40);
+      stubEviction(0, nearBaselineBytes);
+      (mockMedia as any).error = { code: 3, message: 'decode error' };
+
+      appendVideo(createMediaFragment(4, 40, 10));
+
+      expect(triggerSpy).to.have.been.calledWithMatch(Events.ERROR, {
+        details: ErrorDetails.MEDIA_SOURCE_REQUIRES_RESET,
+      });
+      expect(operationQueue.current('video')?.label).to.not.equal(
+        'block-quota',
+      );
     });
 
     it('stops checking once no append is parked', function () {

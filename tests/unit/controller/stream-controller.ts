@@ -29,6 +29,7 @@ import type { FragmentTracker } from '../../../src/controller/fragment-tracker';
 import type StreamController from '../../../src/controller/stream-controller';
 import type { MediaFragment } from '../../../src/loader/fragment';
 import type { ParsedMultivariantPlaylist } from '../../../src/loader/m3u8-parser';
+import type { SourceBufferName } from '../../../src/types/buffer';
 import type { BufferAppendedData, ErrorData } from '../../../src/types/events';
 import type { LevelAttributes } from '../../../src/types/level';
 import type { TimestampOffset } from '../../../src/utils/timescale-conversion';
@@ -500,13 +501,15 @@ describe('StreamController', function () {
       frag: MediaFragment,
       buffer: number,
       resolved: boolean,
+      sourceBufferName: SourceBufferName = 'video',
+      parent: PlaylistLevelType = PlaylistLevelType.MAIN,
     ): ErrorData => ({
       type: ErrorTypes.MEDIA_ERROR,
       details: ErrorDetails.BUFFER_FULL_ERROR,
       fatal: false,
       error: new DOMException('SourceBuffer is full', 'QuotaExceededError'),
-      parent: PlaylistLevelType.MAIN,
-      sourceBufferName: 'video',
+      parent,
+      sourceBufferName,
       frag,
       buffer,
       errorAction: resolved
@@ -531,9 +534,13 @@ describe('StreamController', function () {
       );
 
       // 45 s at the failing bitrate, less the playing and next 10 s segments
-      expect(streamController['getMaxBufferLength'](bitrate)).to.equal(25);
-      expect(streamController['getMaxBufferLength'](bitrate / 4)).to.equal(160);
-      expect(streamController['getMaxBufferLength'](bitrate * 2)).to.equal(10);
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(25);
+      expect(streamController['getQuotaBufferLength'](bitrate / 4)).to.equal(
+        160,
+      );
+      expect(streamController['getQuotaBufferLength'](bitrate * 2)).to.equal(
+        10,
+      );
       expect(hls.config.maxMaxBufferLength).to.equal(maxMaxBufferLength);
       expect(streamController['state']).to.equal(State.PARSING);
       expect(removeFragmentSpy).to.not.have.been.called;
@@ -551,11 +558,9 @@ describe('StreamController', function () {
 
       expect(streamController['state']).to.equal(State.IDLE);
       expect(removeFragmentSpy).to.have.been.calledWith(frag);
-      expect(streamController['getMaxBufferLength'](bitrate)).to.equal(25);
     });
 
     it('ignores the estimate from an empty SourceBuffer', function () {
-      const maxBufferLength = streamController['getMaxBufferLength'](bitrate);
       streamController['state'] = State.PARSING;
 
       streamController['onError'](
@@ -563,13 +568,12 @@ describe('StreamController', function () {
         bufferFullError(mockFragments[1], 0, false),
       );
 
-      expect(streamController['getMaxBufferLength'](bitrate)).to.equal(
-        maxBufferLength,
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(
+        Number.POSITIVE_INFINITY,
       );
     });
 
     it('clears the SourceBuffer quota limit when a new source loads', function () {
-      const maxBufferLength = streamController['getMaxBufferLength'](bitrate);
       streamController['state'] = State.PARSING;
       streamController['onError'](
         Events.ERROR,
@@ -578,9 +582,120 @@ describe('StreamController', function () {
 
       streamController['onManifestLoading']();
 
-      expect(streamController['getMaxBufferLength'](bitrate)).to.equal(
-        maxBufferLength,
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(
+        Number.POSITIVE_INFINITY,
       );
+    });
+
+    it('limits the forward buffer to the smallest SourceBuffer quota', function () {
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(mockFragments[1], 90, true),
+      );
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(
+          mockFragments[1],
+          50,
+          true,
+          'audio',
+          PlaylistLevelType.AUDIO,
+        ),
+      );
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(30);
+      expect(streamController['getQuotaBufferLength'](bitrate * 2)).to.equal(
+        25,
+      );
+      expect(streamController['getQuotaBufferLength'](bitrate / 4)).to.equal(
+        30,
+      );
+    });
+
+    it('keeps the smaller estimate when a later error reports more room', function () {
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(mockFragments[1], 45, true),
+      );
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(mockFragments[1], 60, true),
+      );
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(25);
+    });
+
+    it('keeps an alternate audio SourceBuffer quota when switching to a track in the same audio group', function () {
+      streamController['onAudioTrackSwitching'](Events.AUDIO_TRACK_SWITCHING, {
+        groupId: 'aac-160',
+        url: 'audio-en.m3u8',
+      } as any);
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(
+          mockFragments[1],
+          45,
+          true,
+          'audio',
+          PlaylistLevelType.AUDIO,
+        ),
+      );
+
+      streamController['onAudioTrackSwitching'](Events.AUDIO_TRACK_SWITCHING, {
+        groupId: 'aac-160',
+        url: 'audio-es.m3u8',
+      } as any);
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(25);
+    });
+
+    it('drops an alternate audio SourceBuffer quota when switching to another audio group, keeping the main quota', function () {
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(mockFragments[1], 90, true),
+      );
+      streamController['onAudioTrackSwitching'](Events.AUDIO_TRACK_SWITCHING, {
+        groupId: 'aac-160',
+        url: 'audio-en.m3u8',
+      } as any);
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(
+          mockFragments[1],
+          45,
+          true,
+          'audio',
+          PlaylistLevelType.AUDIO,
+        ),
+      );
+
+      streamController['onAudioTrackSwitching'](Events.AUDIO_TRACK_SWITCHING, {
+        groupId: 'ec3-768',
+        url: 'audio-atmos.m3u8',
+      } as any);
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(70);
+    });
+
+    it('keeps an alternate audio SourceBuffer quota the same at every level bitrate', function () {
+      streamController['state'] = State.PARSING;
+
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(
+          mockFragments[1],
+          45,
+          true,
+          'audio',
+          PlaylistLevelType.AUDIO,
+        ),
+      );
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(25);
+      expect(streamController['getQuotaBufferLength'](bitrate / 4)).to.equal(
+        25,
+      );
+      expect(streamController['state']).to.equal(State.PARSING);
     });
   });
 

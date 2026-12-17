@@ -6,7 +6,7 @@ import {
   findNearestWithCC,
   getNextFrag,
 } from './fragment-finders';
-import { FragmentState, getFragmentBytes } from './fragment-tracker';
+import { FragmentState } from './fragment-tracker';
 import Decrypter from '../crypt/decrypter';
 import { ErrorDetails, ErrorTypes } from '../errors';
 import { Events } from '../events';
@@ -20,7 +20,6 @@ import {
 } from '../loader/fragment';
 import FragmentLoader, { getAESAdjustments } from '../loader/fragment-loader';
 import { LoadError } from '../loader/fragment-loader';
-import { DEFAULT_TARGET_DURATION } from '../loader/level-details';
 import TaskLoop from '../task-loop';
 import { PlaylistLevelType } from '../types/loader';
 import { ChunkMetadata } from '../types/transmuxer';
@@ -131,7 +130,6 @@ export default class BaseStreamController
   protected buffering: boolean = true;
   protected loadingParts: boolean = false;
   private loopSn?: string | number;
-  private sourceBufferQuota: { bits: number; bitrate: number } | null = null;
 
   constructor(
     hls: Hls,
@@ -393,7 +391,6 @@ export default class BaseStreamController
     this.lastCurrentTime = this.nextLoadPosition = 0;
     this.startPosition = -1;
     this.startFragRequested = false;
-    this.sourceBufferQuota = null;
   }
 
   protected onError(event: Events.ERROR, data: ErrorData) {}
@@ -1498,41 +1495,7 @@ export default class BaseStreamController
     } else {
       maxBufLen = config.maxBufferLength;
     }
-    return Math.min(
-      maxBufLen,
-      config.maxMaxBufferLength,
-      this.getQuotaBufferLength(levelBitrate),
-    );
-  }
-
-  // Forward buffer length that leaves room in the estimated SourceBuffer quota for the playing and next segments
-  protected getQuotaBufferLength(bitrate?: number): number {
-    const quota = this.sourceBufferQuota;
-    if (!quota) {
-      return Number.POSITIVE_INFINITY;
-    }
-    const targetDuration =
-      this.getLevelDetails()?.levelTargetDuration || DEFAULT_TARGET_DURATION;
-    return Math.max(
-      quota.bits / (bitrate || quota.bitrate) - 2 * targetDuration,
-      targetDuration,
-    );
-  }
-
-  private setSourceBufferQuota({ frag, buffer }: ErrorData) {
-    if (!frag || !buffer) {
-      // An empty SourceBuffer says nothing about its capacity
-      return;
-    }
-    const bitrate =
-      this.levels?.[frag.level]?.maxBitrate ||
-      (frag.duration ? (8 * getFragmentBytes(frag)) / frag.duration : 0);
-    if (bitrate) {
-      this.sourceBufferQuota = { bits: buffer * bitrate, bitrate };
-      this.warn(
-        `Limiting forward buffer to an estimated SourceBuffer quota of ${Math.round((buffer * bitrate) / 8388608)} MB`,
-      );
-    }
+    return Math.min(maxBufLen, config.maxMaxBufferLength);
   }
 
   protected exceedsMaxBuffer(
@@ -2357,9 +2320,6 @@ export default class BaseStreamController
 
   protected reduceLengthAndFlushBuffer(data: ErrorData): boolean {
     const bufferFull = data.details === ErrorDetails.BUFFER_FULL_ERROR;
-    if (bufferFull) {
-      this.setSourceBufferQuota(data);
-    }
     // if in appending state
     if (this.state === State.PARSING || this.state === State.PARSED) {
       const frag = data.frag;
@@ -2400,10 +2360,7 @@ export default class BaseStreamController
       }
       if (frag) {
         if (bufferFull && data.levelRetry === false && isMediaFragment(frag)) {
-          this.warn(
-            `Marking fragment ${frag.sn} of level ${frag.level} as a gap: it does not fit the SourceBuffer quota and no lower level is available`,
-          );
-          this.fragmentTracker.addAsGap(frag);
+          this.markSourceBufferErrorGap(frag);
         } else {
           this.fragmentTracker.removeFragment(frag);
         }

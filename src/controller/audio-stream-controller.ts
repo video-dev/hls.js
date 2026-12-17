@@ -369,10 +369,7 @@ class AudioStreamController
     }
 
     const bufferLen = bufferInfo.len;
-    const maxBufLen = Math.min(
-      hls.maxBufferLength,
-      this.getQuotaBufferLength(this.levels?.[this.trackId]?.maxBitrate),
-    );
+    const maxBufLen = hls.maxBufferLength;
 
     const fragments = trackDetails.fragments;
     const start = fragments[0].start;

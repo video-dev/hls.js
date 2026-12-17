@@ -1037,10 +1037,8 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
         let quotaFallback: QuotaFallback | undefined;
         let share = 1;
         if (isQuotaError) {
-          const inputBytes = chunkMeta.size || getFragmentBytes(frag);
-          // Init segments (no offset) say nothing about the media split between SourceBuffers
-          if (offset !== undefined && inputBytes) {
-            share = Math.min(1, data.byteLength / inputBytes);
+          if (offset !== undefined && chunkMeta.size) {
+            share = Math.min(1, data.byteLength / chunkMeta.size);
           }
           quotaFallback = this.recoverFromQuotaExceeded(
             type,
@@ -1117,8 +1115,13 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
         this.appendError = event;
         this.hls.trigger(Events.ERROR, event);
         const holdAction = quotaFallback?.errorAction;
-        // ErrorController replaces the action when it switches to a lower level
-        if (holdAction && event.errorAction === holdAction) {
+        // Listeners may switch levels, require a MediaSource reset, or reset the queue
+        if (
+          holdAction &&
+          event.errorAction === holdAction &&
+          event.details === ErrorDetails.BUFFER_FULL_ERROR &&
+          this.currentOp(type) === operation
+        ) {
           this.parkQuotaAppend(type, frag, operation, data.byteLength, share);
         }
       },
@@ -1143,26 +1146,13 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     }
     this.log(`Parking "${type}" append sn: ${frag.sn}`);
     retry.label = 'retry';
-    this.insertNext(
-      [this.getQuotaParkOp(type, frag, retry, appendBytes, share)],
-      type,
-    );
     if (this.quotaParkCheck === -1) {
       this.quotaParkCheck = self.setInterval(
         this.checkParkedQuotaAppends,
         QUOTA_PARK_CHECK_INTERVAL,
       );
     }
-  }
-
-  private getQuotaParkOp(
-    type: SourceBufferName,
-    frag: Fragment,
-    retry: BufferOperation,
-    appendBytes: number,
-    share: number,
-  ): BufferOperation {
-    return {
+    const parkOp: BufferOperation = {
       label: 'block-quota',
       execute: () => {
         const sb = this.tracks[type]?.buffer;
@@ -1202,6 +1192,7 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
       onComplete: () => {},
       onError: () => {},
     };
+    this.insertNext([parkOp], type);
   }
 
   private getFlushOp(
@@ -1570,9 +1561,8 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     const { currentTime, bufferInfo, eviction, holdsOnlyPlaying, stalled } =
       this.getQuotaRecovery(type, sb, frag, appendBytes, share);
     const { bufferedBytes } = eviction;
-    this.warn(
-      `${error.name} on "${type}" append sn: ${frag.sn} - estimated ${toMegabytes(bufferedBytes)} MB buffered + ${toMegabytes(appendBytes)} MB append`,
-    );
+    const estimate = `estimated ${toMegabytes(bufferedBytes)} MB buffered + ${toMegabytes(appendBytes)} MB append`;
+    this.warn(`${error.name} on "${type}" append sn: ${frag.sn} - ${estimate}`);
     const firstAttempt = retry.label !== 'retry' && retry.label !== 'flushed';
     const removeOps =
       firstAttempt || stalled
@@ -1590,11 +1580,27 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
       this.insertNext(removeOps.concat([retry]), type);
       return;
     }
-    if (
+    const underHalfQuota =
+      bufferedBytes + appendBytes < (type === 'audio' ? 6 : 75) * 1048576;
+    const main =
       firstAttempt &&
-      isUnderHalfQuotaBaseline(type, bufferedBytes + appendBytes)
-    ) {
-      this.flushSharedBackBuffers(currentTime);
+      underHalfQuota &&
+      this.appendedFragAt(currentTime, PlaylistLevelType.MAIN);
+    if (main) {
+      const audio = this.appendedFragAt(currentTime, PlaylistLevelType.AUDIO);
+      const backBufferEnd =
+        Math.min(
+          getEarliestElementaryStreamStart(main),
+          audio ? getEarliestElementaryStreamStart(audio) : Infinity,
+        ) - FLUSH_SAFETY_MARGIN;
+      this.flushBackBuffer(backBufferEnd, type);
+      // Perform BUFFER_FLUSHING op before append retry
+      const buffered = BufferHelper.getBuffered(sb);
+      if (buffered.length && backBufferEnd > buffered.start(0)) {
+        retry.label = 'retry';
+        this.insertNext([this.getFlushOp(type, 0, backBufferEnd), retry], type);
+        return;
+      }
     }
     const segmentBytes = getFragmentBytes(frag) * share;
     const fallback: QuotaFallback = {
@@ -1602,16 +1608,13 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
       bufferInfo,
       bytes: appendBytes,
       level: frag.level,
-      reason: getQuotaFallbackReason(
-        type,
+      reason: `${type} ${
         !BufferHelper.getBuffered(sb).length
           ? 'segment exceeds SourceBuffer quota'
           : holdsOnlyPlaying
             ? 'segments too large to buffer more than one at a time'
-            : 'SourceBuffer full',
-        bufferedBytes,
-        appendBytes,
-      ),
+            : 'SourceBuffer full'
+      }: ${estimate}${underHalfQuota ? ' (under half the expected quota)' : ''}`,
     };
     if (!stalled) {
       fallback.errorAction = createDoNothingErrorAction(true);
@@ -1669,19 +1672,6 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
       retry.label = 'retry';
     }
     return removeOps;
-  }
-
-  private flushSharedBackBuffers(currentTime: number) {
-    const main = this.appendedFragAt(currentTime, PlaylistLevelType.MAIN);
-    const audio = this.appendedFragAt(currentTime, PlaylistLevelType.AUDIO);
-    if (main) {
-      this.flushBackBuffer(
-        Math.min(
-          getEarliestElementaryStreamStart(main),
-          audio ? getEarliestElementaryStreamStart(audio) : Infinity,
-        ) - FLUSH_SAFETY_MARGIN,
-      );
-    }
   }
 
   // LoadStats identifies one load across live Fragment replacements.
@@ -1891,9 +1881,12 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     return flushEnd;
   }
 
-  private flushBackBuffer(targetBackBufferPosition: number) {
+  private flushBackBuffer(
+    targetBackBufferPosition: number,
+    skipType?: SourceBufferName,
+  ) {
     this.sourceBuffers.forEach(([type, sb]) => {
-      if (sb) {
+      if (sb && type !== skipType) {
         const buffered = BufferHelper.getBuffered(sb);
         // when target buffer start exceeds actual buffer start
         if (
@@ -2798,19 +2791,6 @@ function isFragmentFullyBuffered(
   return fragment.duration - coverage <= 0.05;
 }
 
-function getQuotaFallbackReason(
-  type: SourceBufferName,
-  cause: string,
-  bufferedBytes: number,
-  appendBytes: number,
-): string {
-  return `${type} ${cause}: estimated ${toMegabytes(bufferedBytes)} MB buffered + ${toMegabytes(appendBytes)} MB append${isUnderHalfQuotaBaseline(type, bufferedBytes + appendBytes) ? ' (under half the baseline: device quota is lower or allocation is shared)' : ''}`;
-}
-
-function isUnderHalfQuotaBaseline(type: SourceBufferName, bytes: number) {
-  return bytes < (type === 'audio' ? 6 : 75) * 1024 * 1024;
-}
-
 function toMegabytes(bytes: number): string {
-  return (bytes / (1024 * 1024)).toFixed(1);
+  return (bytes / 1048576).toFixed(1);
 }

@@ -640,32 +640,6 @@ describe('AudioStreamController', function () {
     });
   });
 
-  describe('onError BUFFER_FULL_ERROR', function () {
-    it('limits the audio forward buffer with the measured fragment bitrate when the track has none', function () {
-      (audioStreamController as any).levels = tracks;
-      const frag = new Fragment(PlaylistLevelType.AUDIO, '');
-      frag.sn = 4;
-      frag.level = 0;
-      frag.duration = 10;
-      frag.stats.total = 160000;
-      (audioStreamController as any).onError(Events.ERROR, {
-        type: ErrorTypes.MEDIA_ERROR,
-        details: ErrorDetails.BUFFER_FULL_ERROR,
-        fatal: false,
-        error: new DOMException('SourceBuffer is full', 'QuotaExceededError'),
-        parent: PlaylistLevelType.AUDIO,
-        sourceBufferName: 'audio',
-        frag,
-        buffer: 60,
-      });
-
-      // 60 s at the measured 128 kbps, less the playing and next 10 s segments
-      expect((audioStreamController as any).getQuotaBufferLength(0)).to.equal(
-        40,
-      );
-    });
-  });
-
   describe('onError MEDIA_SOURCE_REQUIRES_RESET', function () {
     const resetError = (frag: Fragment) => {
       const error = new Error(

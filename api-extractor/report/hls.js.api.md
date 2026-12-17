@@ -533,8 +533,6 @@ export class BaseStreamController extends TaskLoop implements NetworkComponentAP
     // (undocumented)
     getNextPart(partList: Part[], frag: Fragment, targetBufferTime: number): number;
     // (undocumented)
-    protected getQuotaBufferLength(bitrate?: number): number;
-    // (undocumented)
     protected _handleFragmentLoadComplete(fragLoadedEndData: PartsLoadedData): void;
     // (undocumented)
     protected _handleFragmentLoadProgress(frag: PartsLoadedData | FragLoadedData): void;
