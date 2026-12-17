@@ -1349,6 +1349,8 @@ export default class Hls implements HlsEventEmitter {
       level,
       audioTracksByGroup,
       navigator.mediaCapabilities,
+      undefined,
+      this.config.useSpatialRenderingCapabilities,
     );
   }
 }
