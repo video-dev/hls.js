@@ -12,6 +12,7 @@ import { PlaylistLevelType } from '../../../src/types/loader';
 import { ChunkMetadata } from '../../../src/types/transmuxer';
 import { userAgentChromeVersion } from '../../../src/utils/user-agent';
 import type { MediaFragment } from '../../../src/loader/fragment';
+import type { SourceBufferName } from '../../../src/types/buffer';
 import type {
   BufferAppendedData,
   BufferFlushingData,
@@ -713,6 +714,291 @@ describe('FragmentTracker', function () {
       expect(fragmentTracker.getState(next)).to.equal(FragmentState.NOT_LOADED);
     });
   });
+
+  describe('getQuotaEviction', function () {
+    const videoOnly = [ElementaryStreamTypes.VIDEO];
+    const audioVideo = [
+      ElementaryStreamTypes.AUDIO,
+      ElementaryStreamTypes.VIDEO,
+    ];
+    let hls: Hls;
+    let fragmentTracker: FragmentTracker;
+
+    beforeEach(function () {
+      hls = new Hls({});
+      fragmentTracker = new FragmentTracker(hls);
+    });
+
+    afterEach(function () {
+      hls.destroy();
+    });
+
+    it('caps the eviction end at the playing fragment video DTS less the safety margin', function () {
+      const previous = createQuotaFragment(9, 90, 100.018, videoOnly, 6000);
+      const playing = createQuotaFragment(10, 100.018, 110, [], 6000);
+      playing.setElementaryStreamInfo(
+        ElementaryStreamTypes.VIDEO,
+        100.033,
+        110,
+        100,
+        110,
+      );
+      const timeRanges = {
+        video: createMockBuffer([{ startPTS: 90, endPTS: 110 }]),
+      };
+      bufferQuotaFragment(hls, previous, timeRanges);
+      bufferQuotaFragment(hls, playing, timeRanges);
+
+      const eviction = fragmentTracker.getQuotaEviction(
+        'video',
+        PlaylistLevelType.MAIN,
+        playing,
+        timeRanges.video,
+        1000,
+        1,
+      );
+
+      expect(eviction.evictEnd).to.equal(99.75);
+    });
+
+    it('cuts muxed audiovideo eviction at the fragment start when audio anchors startDTS', function () {
+      const previous = createQuotaFragment(
+        1,
+        0,
+        4,
+        [ElementaryStreamTypes.AUDIOVIDEO],
+        1000,
+      );
+      const playing = createQuotaFragment(2, 4, 8, [], 1000);
+      playing.setElementaryStreamInfo(
+        ElementaryStreamTypes.AUDIOVIDEO,
+        4.018,
+        8,
+        4.018,
+        8,
+      );
+      const timeRanges = {
+        audiovideo: createMockBuffer([{ startPTS: 0, endPTS: 8 }]),
+      };
+      bufferQuotaFragment(hls, previous, timeRanges);
+      bufferQuotaFragment(hls, playing, timeRanges);
+
+      const eviction = fragmentTracker.getQuotaEviction(
+        'audiovideo',
+        PlaylistLevelType.MAIN,
+        playing,
+        timeRanges.audiovideo,
+        500,
+        1,
+      );
+
+      expect(eviction.evictEnd).to.equal(3.75);
+    });
+
+    it('counts only fragments buffered in the requested SourceBuffer', function () {
+      const previous = createQuotaFragment(1, 0, 10, videoOnly, 1000);
+      const playing = createQuotaFragment(2, 10, 20, videoOnly, 1000);
+      const timeRanges = {
+        video: createMockBuffer([{ startPTS: 0, endPTS: 20 }]),
+      };
+      bufferQuotaFragment(hls, previous, timeRanges);
+      bufferQuotaFragment(hls, playing, timeRanges);
+
+      const eviction = fragmentTracker.getQuotaEviction(
+        'audio',
+        PlaylistLevelType.MAIN,
+        playing,
+        timeRanges.video,
+        500,
+        1,
+      );
+
+      expect(eviction).to.deep.equal({
+        bufferedBytes: 0,
+        bufferedSeconds: 0,
+        evictEnd: 0,
+        evictBytes: 0,
+      });
+    });
+
+    it('scales fragment bytes by the SourceBuffer share', function () {
+      const first = createQuotaFragment(1, 0, 10, audioVideo, 1000);
+      const second = createQuotaFragment(2, 10, 20, audioVideo, 1000);
+      const playing = createQuotaFragment(3, 20, 30, audioVideo, 1000);
+      const range = createMockBuffer([{ startPTS: 0, endPTS: 30 }]);
+      const timeRanges = { audio: range, video: range };
+      bufferQuotaFragment(hls, first, timeRanges);
+      bufferQuotaFragment(hls, second, timeRanges);
+      bufferQuotaFragment(hls, playing, timeRanges);
+
+      const eviction = fragmentTracker.getQuotaEviction(
+        'audio',
+        PlaylistLevelType.MAIN,
+        playing,
+        range,
+        750,
+        0.5,
+      );
+
+      expect(eviction).to.deep.equal({
+        bufferedBytes: 1500,
+        bufferedSeconds: 30,
+        evictEnd: 19.75,
+        evictBytes: 1000,
+      });
+    });
+
+    it('evicts fragments in start order rather than load order', function () {
+      const later = createQuotaFragment(2, 10, 20, videoOnly, 1000);
+      const earlier = createQuotaFragment(1, 0, 10, videoOnly, 1000);
+      const playing = createQuotaFragment(3, 20, 30, videoOnly, 1000);
+      const timeRanges = {
+        video: createMockBuffer([{ startPTS: 0, endPTS: 30 }]),
+      };
+      bufferQuotaFragment(hls, later, timeRanges);
+      bufferQuotaFragment(hls, earlier, timeRanges);
+      bufferQuotaFragment(hls, playing, timeRanges);
+
+      const eviction = fragmentTracker.getQuotaEviction(
+        'video',
+        PlaylistLevelType.MAIN,
+        playing,
+        timeRanges.video,
+        1000,
+        1,
+      );
+
+      expect(eviction.evictEnd).to.equal(9.75);
+    });
+
+    it('skips fragments the SourceBuffer no longer holds', function () {
+      const evicted = createQuotaFragment(1, 0, 10, videoOnly, 1000);
+      const previous = createQuotaFragment(2, 10, 20, videoOnly, 1000);
+      const playing = createQuotaFragment(3, 20, 30, videoOnly, 1000);
+      const timeRanges = {
+        video: createMockBuffer([{ startPTS: 0, endPTS: 30 }]),
+      };
+      bufferQuotaFragment(hls, evicted, timeRanges);
+      bufferQuotaFragment(hls, previous, timeRanges);
+      bufferQuotaFragment(hls, playing, timeRanges);
+
+      const eviction = fragmentTracker.getQuotaEviction(
+        'video',
+        PlaylistLevelType.MAIN,
+        playing,
+        createMockBuffer([{ startPTS: 10, endPTS: 30 }]),
+        1000,
+        1,
+      );
+
+      expect(eviction).to.deep.equal({
+        bufferedBytes: 2000,
+        bufferedSeconds: 20,
+        evictEnd: 19.75,
+        evictBytes: 1000,
+      });
+    });
+
+    it('skips a gap fragment instead of abandoning eviction', function () {
+      const gap = createQuotaFragment(1, 0, 10, videoOnly, 1000);
+      const previous = createQuotaFragment(2, 10, 20, videoOnly, 1000);
+      const playing = createQuotaFragment(3, 20, 30, videoOnly, 1000);
+      const timeRanges = {
+        video: createMockBuffer([{ startPTS: 10, endPTS: 30 }]),
+      };
+      fragmentTracker.addAsGap(gap);
+      bufferQuotaFragment(hls, previous, timeRanges);
+      bufferQuotaFragment(hls, playing, timeRanges);
+
+      const eviction = fragmentTracker.getQuotaEviction(
+        'video',
+        PlaylistLevelType.MAIN,
+        playing,
+        timeRanges.video,
+        1000,
+        1,
+      );
+
+      expect(eviction.evictEnd).to.equal(19.75);
+    });
+
+    it('estimates bytes from bitrate as bitrate times duration over eight', function () {
+      const playing = createMockFragment(
+        {
+          startPTS: 0,
+          endPTS: 10,
+          sn: 1,
+          level: 0,
+          type: PlaylistLevelType.MAIN,
+        },
+        videoOnly,
+      ) as MediaFragment;
+      playing.bitrate = 8000;
+      const timeRanges = {
+        video: createMockBuffer([{ startPTS: 0, endPTS: 10 }]),
+      };
+      bufferQuotaFragment(hls, playing, timeRanges);
+
+      const eviction = fragmentTracker.getQuotaEviction(
+        'video',
+        PlaylistLevelType.MAIN,
+        playing,
+        timeRanges.video,
+        1000,
+        1,
+      );
+
+      expect(eviction.bufferedBytes).to.equal(10000);
+    });
+
+    it('returns no eviction when no fragment starts before the playing fragment', function () {
+      const playing = createQuotaFragment(1, 0, 10, videoOnly, 1000);
+      const timeRanges = {
+        video: createMockBuffer([{ startPTS: 0, endPTS: 10 }]),
+      };
+      bufferQuotaFragment(hls, playing, timeRanges);
+
+      const eviction = fragmentTracker.getQuotaEviction(
+        'video',
+        PlaylistLevelType.MAIN,
+        playing,
+        timeRanges.video,
+        1000,
+        1,
+      );
+
+      expect(eviction).to.deep.equal({
+        bufferedBytes: 1000,
+        bufferedSeconds: 10,
+        evictEnd: 0,
+        evictBytes: 0,
+      });
+    });
+
+    it('sums buffered bytes but returns no eviction without a playing fragment', function () {
+      const previous = createQuotaFragment(1, 0, 10, videoOnly, 1000);
+      const timeRanges = {
+        video: createMockBuffer([{ startPTS: 0, endPTS: 10 }]),
+      };
+      bufferQuotaFragment(hls, previous, timeRanges);
+
+      const eviction = fragmentTracker.getQuotaEviction(
+        'video',
+        PlaylistLevelType.MAIN,
+        null,
+        timeRanges.video,
+        1000,
+        1,
+      );
+
+      expect(eviction).to.deep.equal({
+        bufferedBytes: 1000,
+        bufferedSeconds: 10,
+        evictEnd: 0,
+        evictBytes: 0,
+      });
+    });
+  });
 });
 
 // Fragment with independent audio and video timing. Like `updateFragPTSDTS`,
@@ -834,4 +1120,42 @@ function createMockFragment(
   });
   frag.relurl = 'not-frag-hint';
   return frag;
+}
+
+function createQuotaFragment(
+  sn: number,
+  start: number,
+  end: number,
+  types: ElementaryStreamTypes[],
+  bytes: number,
+): MediaFragment {
+  const frag = createMockFragment(
+    {
+      startPTS: start,
+      endPTS: end,
+      sn,
+      level: 0,
+      type: PlaylistLevelType.MAIN,
+    },
+    types,
+  ) as MediaFragment;
+  frag.stats.loaded = bytes;
+  return frag;
+}
+
+function bufferQuotaFragment(
+  hls: Hls,
+  frag: MediaFragment,
+  timeRanges: Partial<Record<SourceBufferName, TimeRanges>>,
+) {
+  triggerFragLoaded(hls, frag);
+  hls.trigger(Events.BUFFER_APPENDED, {
+    chunkMeta: new ChunkMetadata(frag.level, frag.sn, 0, 0),
+    frag,
+    part: null,
+    parent: frag.type,
+    type: 'video',
+    timeRanges,
+  });
+  hls.trigger(Events.FRAG_BUFFERED, createFragBufferedData(frag));
 }

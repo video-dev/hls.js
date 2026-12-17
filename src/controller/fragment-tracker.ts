@@ -21,6 +21,8 @@ import type {
 } from '../types/fragment-tracker';
 import type { PlaylistLevelType } from '../types/loader';
 
+export const FLUSH_SAFETY_MARGIN = 0.25;
+
 export const enum FragmentState {
   NOT_LOADED = 'NOT_LOADED',
   APPENDING = 'APPENDING',
@@ -540,49 +542,66 @@ export class FragmentTracker implements ComponentAPI {
     return !!this.activePartLists[type]?.length;
   }
 
-  /**
-   * Returns the end position needed to free at least `bytesNeeded` from the
-   * back buffer, or 0 if not enough data is available. Walks buffered
-   * fragments in key order, accumulating byte sizes using stats.loaded,
-   * byteLength, or a bitrate estimate as fallback.
-   */
-  public getBackBufferEvictionEnd(
-    beforePosition: number,
+  public getQuotaEviction(
+    sourceBufferName: SourceBufferName,
     levelType: PlaylistLevelType,
+    playingFrag: MediaFragment | null,
+    buffered: TimeRanges,
     bytesNeeded: number,
-  ): number {
+    share: number,
+  ): {
+    bufferedBytes: number;
+    bufferedSeconds: number;
+    evictEnd: number;
+    evictBytes: number;
+  } {
     const { fragments } = this;
-
-    // Collect back buffer fragments with known byte sizes
-    let bytesFreed = 0;
-    let evictEnd = 0;
-    const keys = Object.keys(fragments);
-    for (let i = 0; i < keys.length; i++) {
-      const entity = fragments[keys[i]];
-      if (!entity || !entity.buffered || entity.body.type !== levelType) {
-        continue;
+    const candidates: MediaFragment[] = [];
+    let bufferedBytes = 0;
+    let bufferedSeconds = 0;
+    Object.keys(fragments).forEach((key) => {
+      const entity = fragments[key];
+      if (!entity?.buffered || entity.body.type !== levelType) {
+        return;
+      }
+      const times = entity.range[sourceBufferName]?.time;
+      if (
+        !times?.some((time) =>
+          this.isTimeBuffered(time.startPTS, time.endPTS, buffered),
+        )
+      ) {
+        return;
       }
       const frag = entity.body;
-      if (frag.gap) {
-        // do not evict media when gaps are detected
-        return 0;
+      bufferedBytes += getFragmentBytes(frag) * share;
+      bufferedSeconds += frag.duration;
+      if (playingFrag && frag.start < playingFrag.start) {
+        candidates.push(frag);
       }
-      // Use stats.loaded (always set after load) with byteLength as fallback
-      const bytes =
-        (frag.hasStats && frag.stats.loaded) ||
-        frag.byteLength ||
-        (frag.bitrate && frag.bitrate * 8 * frag.duration);
-      if (frag.end <= beforePosition && bytes) {
-        bytesFreed += bytes;
-        evictEnd = Math.max(evictEnd, frag.end);
-        if (bytesFreed >= bytesNeeded) {
-          return evictEnd;
-        }
+    });
+    let evictBytes = 0;
+    let evictEnd = 0;
+    if (playingFrag) {
+      // Cut at the earliest DTS of the next kept fragment: engines that select removal by DTS
+      // would otherwise drop that fragment's IDR.
+      const keepStart =
+        getEarliestElementaryStreamStart(playingFrag) - FLUSH_SAFETY_MARGIN;
+      candidates.sort((a, b) => a.start - b.start);
+      for (let i = 0; i < candidates.length && evictBytes < bytesNeeded; i++) {
+        evictBytes += getFragmentBytes(candidates[i]) * share;
+        const next = candidates[i + 1] || playingFrag;
+        evictEnd = Math.min(
+          getEarliestElementaryStreamStart(next) - FLUSH_SAFETY_MARGIN,
+          keepStart,
+        );
       }
     }
-
-    // Not enough to fully cover bytesNeeded, return what we have
-    return evictEnd > 0 ? evictEnd : 0;
+    return {
+      bufferedBytes,
+      bufferedSeconds,
+      evictEnd: Math.max(evictEnd, 0),
+      evictBytes,
+    };
   }
 
   public removeFragmentsInRange(
@@ -668,6 +687,30 @@ function isPartial(fragmentEntity: FragmentEntity): boolean {
 
 function getFragmentKey(fragment: Fragment): string {
   return `${fragment.type}_${fragment.level}_${fragment.sn}`;
+}
+
+export function getEarliestElementaryStreamStart(frag: MediaFragment): number {
+  const { audio, video, audiovideo } = frag.elementaryStreams;
+  let earliest = frag.start;
+  if (audiovideo) {
+    earliest = Math.min(earliest, audiovideo.startDTS);
+  } else {
+    if (audio) {
+      earliest = Math.min(earliest, audio.startDTS);
+    }
+    if (video) {
+      earliest = Math.min(earliest, video.startDTS);
+    }
+  }
+  return earliest;
+}
+
+export function getFragmentBytes(frag: Fragment): number {
+  return (
+    (frag.hasStats && (frag.stats.total || frag.stats.loaded)) ||
+    frag.byteLength ||
+    ((frag.bitrate || 0) * frag.duration) / 8
+  );
 }
 
 function filterParts(partList: Part[], predicate: (part: Part) => boolean) {

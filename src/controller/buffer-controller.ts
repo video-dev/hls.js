@@ -1,5 +1,11 @@
 import BufferOperationQueue from './buffer-operation-queue';
 import { createDoNothingErrorAction } from './error-controller';
+import {
+  FLUSH_SAFETY_MARGIN,
+  type FragmentTracker,
+  getEarliestElementaryStreamStart,
+  getFragmentBytes,
+} from './fragment-tracker';
 import { ErrorDetails, ErrorTypes } from '../errors';
 import { Events } from '../events';
 import { ElementaryStreamTypes, isMediaFragment } from '../loader/fragment';
@@ -24,7 +30,6 @@ import {
 } from '../utils/mediasource-helper';
 import { stringify } from '../utils/safe-json-stringify';
 import { timeRangesToString } from '../utils/time-ranges';
-import type { FragmentTracker } from './fragment-tracker';
 import type { HlsConfig } from '../config';
 import type Hls from '../hls';
 import type { Fragment, MediaFragment, Part } from '../loader/fragment';
@@ -72,9 +77,16 @@ const VIDEO_CODEC_PROFILE_REPLACE =
 const TRACK_REMOVED_ERROR_NAME = 'HlsJsTrackRemovedError';
 export const SOURCE_BUFFER_ERROR_NAME = 'HlsJsSourceBufferError';
 
-const LOOP_FLUSH_SAFETY_MARGIN = 0.25;
-
 const MIN_BUFFERED_PROGRESS = 0.001;
+// Browsers stall playback shortly before the buffered end
+const STALLED_BUFFER_LENGTH = 0.5;
+const HAVE_FUTURE_DATA = 3;
+const QUOTA_PARK_CHECK_INTERVAL = 100;
+
+type QuotaFallback = Pick<
+  ErrorData,
+  'buffer' | 'bufferInfo' | 'bytes' | 'level' | 'reason' | 'errorAction'
+>;
 
 type FragmentAppendProgress = {
   stats: LoadStats;
@@ -133,9 +145,7 @@ export default class BufferController extends Logger implements ComponentAPI {
     audiovideo: 0,
   };
   private appendError?: ErrorData;
-  // Tracks whether a QuotaExceededError back-buffer eviction is in progress for a given SourceBuffer type.
-  private _quotaEvictionPending: Partial<Record<SourceBufferName, boolean>> =
-    {};
+  private quotaParkCheck: number = -1;
   // Record of required or created buffers by type. SourceBuffer is stored in Track.buffer once created.
   private tracks: SourceBufferTrackSet = {};
   // Array of SourceBuffer type and SourceBuffer (or null). One entry per TrackSet in this.tracks.
@@ -179,6 +189,9 @@ export default class BufferController extends Logger implements ComponentAPI {
     this._onStartStreaming = this._onEndStreaming = null;
     // @ts-ignore
     this._onMediaEmptied = this._onMediaError = null;
+    this.clearQuotaParkCheck();
+    // @ts-ignore
+    this.checkParkedQuotaAppends = null;
     // @ts-ignore
     this.updateDurationSync = null;
   }
@@ -527,6 +540,7 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
   ) {
     const transferringMedia = !!data.transferMedia;
     this.transferData = this.overrides = undefined;
+    this.clearQuotaParkCheck();
     const { media, mediaSource, _objectUrl } = this;
     if (mediaSource) {
       this.log(
@@ -1020,28 +1034,22 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
           error.name == 'QuotaExceededError' ||
           `quota` in error;
 
+        let quotaFallback: QuotaFallback | undefined;
+        let share = 1;
         if (isQuotaError) {
-          // First QuotaExceededError for this type: evict minimum back buffer
-          if (!this._quotaEvictionPending[type]) {
-            const evictEnd = this.getBackBufferEvictionTarget(
-              type,
-              data.byteLength,
-              frag.type,
-            );
-            if (evictEnd > 0) {
-              this._quotaEvictionPending[type] = true;
-              this.log(
-                `QuotaExceededError on "${type}" append sn: ${sn} - evicting back buffer to ${evictEnd.toFixed(3)}s and retrying`,
-              );
-              const removeOp = this.getFlushOp(type, 0, evictEnd);
-              const clearOp = this.getClearEvictionPendingOp(type);
-
-              this.insertNext([removeOp, operation, clearOp], type);
-              return;
-            }
-            this.warn(
-              `QuotaExceededError on "${type}" sn: ${sn} - no back buffer available to evict`,
-            );
+          if (offset !== undefined && chunkMeta.size) {
+            share = Math.min(1, data.byteLength / chunkMeta.size);
+          }
+          quotaFallback = this.recoverFromQuotaExceeded(
+            type,
+            frag,
+            operation,
+            data.byteLength,
+            share,
+            error,
+          );
+          if (!quotaFallback) {
+            return;
           }
         }
 
@@ -1071,10 +1079,9 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
           // Do nothing if sourceBuffers were removed (media is detached or tracks resolved, and append was not aborted)
           event.errorAction = createDoNothingErrorAction(true);
         } else {
-          if (isQuotaError) {
-            // QuotaExceededError: http://www.w3.org/TR/html5/infrastructure.html#quotaexceedederror
-            // Eviction was already attempted or not possible — report BUFFER_FULL_ERROR
+          if (quotaFallback) {
             event.details = ErrorDetails.BUFFER_FULL_ERROR;
+            Object.assign(event, quotaFallback);
           }
           const appendErrorCount = ++this.appendErrors[type];
           /* with UHD content, we could get loop of quota exceeded error until
@@ -1082,10 +1089,13 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
           */
           const appendErrorMaxRetry = this.hls.config.appendErrorMaxRetry;
           this.warn(
-            `Failed ${appendErrorCount}/${appendErrorMaxRetry + 1} times to append segment in "${type}" sourceBuffer with error: ${error.message}`,
+            `Failed ${appendErrorCount}/${appendErrorMaxRetry + 1} times to append segment in "${type}" sourceBuffer with error: ${error.message}${quotaFallback ? ` (${quotaFallback.reason})` : ''}`,
           );
           if (appendErrorCount >= appendErrorMaxRetry) {
             event.fatal = !isQuotaError;
+          } else if (quotaFallback && !event.errorAction) {
+            // At appendErrorMaxRetry ErrorController picks a lower level instead
+            event.errorAction = createDoNothingErrorAction();
           }
           const readyState = this.mediaSource?.readyState;
           if (
@@ -1104,8 +1114,15 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
         }
         this.appendError = event;
         this.hls.trigger(Events.ERROR, event);
-        if (isQuotaError && this.hls) {
-          this.trimBuffers(frag.start, 1);
+        const holdAction = quotaFallback?.errorAction;
+        // Listeners may switch levels, require a MediaSource reset, or reset the queue
+        if (
+          holdAction &&
+          event.errorAction === holdAction &&
+          event.details === ErrorDetails.BUFFER_FULL_ERROR &&
+          this.currentOp(type) === operation
+        ) {
+          this.parkQuotaAppend(type, frag, operation, data.byteLength, share);
         }
       },
     };
@@ -1117,17 +1134,65 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     this.append(operation, type, this.isPending(this.tracks[type]));
   }
 
-  private getClearEvictionPendingOp(type: SourceBufferName): BufferOperation {
-    return {
-      label: 'clear',
+  private parkQuotaAppend(
+    type: SourceBufferName,
+    frag: Fragment,
+    retry: BufferOperation,
+    appendBytes: number,
+    share: number,
+  ) {
+    if (!this.operationQueue) {
+      return;
+    }
+    this.log(`Parking "${type}" append sn: ${frag.sn}`);
+    retry.label = 'retry';
+    if (this.quotaParkCheck === -1) {
+      this.quotaParkCheck = self.setInterval(
+        this.checkParkedQuotaAppends,
+        QUOTA_PARK_CHECK_INTERVAL,
+      );
+    }
+    const parkOp: BufferOperation = {
+      label: 'block-quota',
       execute: () => {
-        this._quotaEvictionPending[type] = false;
-        this.shiftAndExecuteNext(type);
+        const sb = this.tracks[type]?.buffer;
+        if (!sb || !this.media) {
+          return;
+        }
+        const { currentTime, bufferInfo, eviction, stalled } =
+          this.getQuotaRecovery(type, sb, frag, appendBytes, share);
+        if (
+          isMediaFragment(frag) &&
+          (currentTime >= frag.end ||
+            bufferInfo.end + this.hls.config.maxBufferHole < frag.start)
+        ) {
+          this.log(
+            `Dropping parked "${type}" append sn: ${frag.sn} (not needed at ${currentTime})`,
+          );
+          this.fragmentTracker.removeFragment(frag);
+          this.shiftAndExecuteNext(type);
+          return;
+        }
+        const removeOps = this.getQuotaRemoveOps(
+          type,
+          sb,
+          eviction,
+          appendBytes,
+          Math.max(frag.end, bufferInfo.end),
+          stalled,
+          retry,
+        );
+        if (removeOps.length) {
+          this.log(`Releasing parked "${type}" append sn: ${frag.sn}`);
+          this.insertNext(removeOps.concat([retry]), type);
+          this.shiftAndExecuteNext(type);
+        }
       },
       onStart: () => {},
       onComplete: () => {},
       onError: () => {},
     };
+    this.insertNext([parkOp], type);
   }
 
   private getFlushOp(
@@ -1179,13 +1244,28 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
       this.unblockAudio();
     }
     if (type) {
-      this.append(this.getFlushOp(type, startOffset, endOffset), type);
+      this.appendFlushOp(type, startOffset, endOffset);
     } else {
       this.sourceBuffers.forEach(([type]) => {
         if (type) {
-          this.append(this.getFlushOp(type, startOffset, endOffset), type);
+          this.appendFlushOp(type, startOffset, endOffset);
         }
       });
+    }
+  }
+
+  private appendFlushOp(
+    type: SourceBufferName,
+    startOffset: number,
+    endOffset: number,
+  ) {
+    const flushOp = this.getFlushOp(type, startOffset, endOffset);
+    const current = this.currentOp(type);
+    if (current?.label === 'block-quota') {
+      this.insertNext([flushOp, current], type);
+      this.shiftAndExecuteNext(type);
+    } else {
+      this.append(flushOp, type);
     }
   }
 
@@ -1244,6 +1324,24 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     this.blockBuffers(onUnblocked, buffersAppendedTo).catch((error) => {
       this.warn(`Fragment buffered callback ${error.message}`);
     });
+  }
+
+  private checkParkedQuotaAppends = () => {
+    let parked = false;
+    this.sourceBuffers.forEach(([type]) => {
+      if (type && this.currentOp(type)?.label === 'block-quota') {
+        this.executeNext(type);
+        parked ||= this.currentOp(type)?.label === 'block-quota';
+      }
+    });
+    if (!parked) {
+      this.clearQuotaParkCheck();
+    }
+  };
+
+  private clearQuotaParkCheck() {
+    self.clearInterval(this.quotaParkCheck);
+    this.quotaParkCheck = -1;
   }
 
   private onFragChanged(event: Events.FRAG_CHANGED, data: FragChangedData) {
@@ -1396,7 +1494,11 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
   }
 
   private onError(event: Events.ERROR, data: ErrorData) {
-    if (data.details === ErrorDetails.BUFFER_APPEND_ERROR && data.frag) {
+    if (
+      (data.details === ErrorDetails.BUFFER_APPEND_ERROR ||
+        data.details === ErrorDetails.BUFFER_FULL_ERROR) &&
+      data.frag
+    ) {
       const nextAutoLevel = data.errorAction?.nextAutoLevel;
       if (Number.isFinite(nextAutoLevel) && nextAutoLevel !== data.frag.level) {
         this.resetAppendErrors();
@@ -1404,24 +1506,177 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     }
   }
 
-  // Returns the end position to evict back buffer to on QuotaExceededError,
-  // or 0 if there is nothing to evict. Delegates to the fragment tracker which
-  // walks buffered fragments oldest-first using actual byte sizes to find the
-  // minimum eviction needed to fit the new segment.
-  private getBackBufferEvictionTarget(
+  private getQuotaRecovery(
     type: SourceBufferName,
-    segmentBytes: number,
-    playlistType: PlaylistLevelType,
-  ): number {
-    const { media } = this;
-    if (!media) {
-      return 0;
-    }
-    return this.fragmentTracker.getBackBufferEvictionEnd(
-      media.currentTime,
-      playlistType,
-      segmentBytes,
+    sb: ExtendedSourceBuffer,
+    frag: Fragment,
+    appendBytes: number,
+    share: number,
+  ) {
+    const currentTime = this.media?.currentTime || 0;
+    const bufferInfo = BufferHelper.bufferInfo(
+      sb,
+      currentTime,
+      this.hls.config.maxBufferHole,
     );
+    const playing = this.appendedFragAt(currentTime, frag.type);
+    const eviction = this.fragmentTracker.getQuotaEviction(
+      type,
+      frag.type,
+      playing,
+      BufferHelper.getBuffered(sb),
+      appendBytes,
+      share,
+    );
+    const playingEnd = playing ? playing.end : currentTime + frag.duration;
+    const holdsOnlyPlaying = bufferInfo.end - playingEnd <= FLUSH_SAFETY_MARGIN;
+    const media = this.media;
+    // Nothing in the SourceBuffer is needed once the playhead left it, or playback stalled at its end
+    const stalled =
+      bufferInfo.len === 0 ||
+      (bufferInfo.len < STALLED_BUFFER_LENGTH &&
+        !!media &&
+        !media.paused &&
+        media.readyState < HAVE_FUTURE_DATA);
+    return { currentTime, bufferInfo, eviction, holdsOnlyPlaying, stalled };
+  }
+
+  private recoverFromQuotaExceeded(
+    type: SourceBufferName,
+    frag: Fragment,
+    retry: BufferOperation,
+    appendBytes: number,
+    share: number,
+    error: Error,
+  ): QuotaFallback | undefined {
+    const sb = this.tracks[type]?.buffer;
+    if (!sb) {
+      return {
+        buffer: 0,
+        bytes: appendBytes,
+        level: frag.level,
+        reason: `${type} SourceBuffer full`,
+      };
+    }
+    const { currentTime, bufferInfo, eviction, holdsOnlyPlaying, stalled } =
+      this.getQuotaRecovery(type, sb, frag, appendBytes, share);
+    const { bufferedBytes } = eviction;
+    const estimate = `estimated ${toMegabytes(bufferedBytes)} MB buffered + ${toMegabytes(appendBytes)} MB append`;
+    this.warn(`${error.name} on "${type}" append sn: ${frag.sn} - ${estimate}`);
+    const firstAttempt = retry.label !== 'retry' && retry.label !== 'flushed';
+    const removeOps =
+      firstAttempt || stalled
+        ? this.getQuotaRemoveOps(
+            type,
+            sb,
+            eviction,
+            appendBytes,
+            Math.max(frag.end, bufferInfo.end),
+            stalled,
+            retry,
+          )
+        : [];
+    if (removeOps.length) {
+      this.insertNext(removeOps.concat([retry]), type);
+      return;
+    }
+    const underHalfQuota =
+      bufferedBytes + appendBytes < (type === 'audio' ? 6 : 75) * 1048576;
+    const main =
+      firstAttempt &&
+      underHalfQuota &&
+      this.appendedFragAt(currentTime, PlaylistLevelType.MAIN);
+    if (main) {
+      const audio = this.appendedFragAt(currentTime, PlaylistLevelType.AUDIO);
+      const backBufferEnd =
+        Math.min(
+          getEarliestElementaryStreamStart(main),
+          audio ? getEarliestElementaryStreamStart(audio) : Infinity,
+        ) - FLUSH_SAFETY_MARGIN;
+      this.flushBackBuffer(backBufferEnd, type);
+      // Perform BUFFER_FLUSHING op before append retry
+      const buffered = BufferHelper.getBuffered(sb);
+      if (buffered.length && backBufferEnd > buffered.start(0)) {
+        retry.label = 'retry';
+        this.insertNext([this.getFlushOp(type, 0, backBufferEnd), retry], type);
+        return;
+      }
+    }
+    const segmentBytes = getFragmentBytes(frag) * share;
+    const fallback: QuotaFallback = {
+      buffer: segmentBytes
+        ? Math.min(
+            (bufferedBytes * frag.duration) / segmentBytes,
+            eviction.bufferedSeconds,
+          )
+        : 0,
+      bufferInfo,
+      bytes: appendBytes,
+      level: frag.level,
+      reason: `${type} ${
+        !BufferHelper.getBuffered(sb).length
+          ? 'segment exceeds SourceBuffer quota'
+          : holdsOnlyPlaying
+            ? 'segments too large to buffer more than one at a time'
+            : 'SourceBuffer full'
+      }: ${estimate}${underHalfQuota ? ' (under half the expected quota)' : ''}`,
+    };
+    if (!stalled) {
+      fallback.errorAction = createDoNothingErrorAction(true);
+    }
+    return fallback;
+  }
+
+  private appendedFragAt(
+    position: number,
+    levelType: PlaylistLevelType,
+  ): MediaFragment | null {
+    const appended = this.fragmentTracker.getAppendedFrag(position, levelType);
+    if (appended && 'fragment' in appended) {
+      return appended.fragment;
+    }
+    return appended;
+  }
+
+  private getQuotaRemoveOps(
+    type: SourceBufferName,
+    sb: ExtendedSourceBuffer,
+    eviction: { evictEnd: number; evictBytes: number },
+    appendBytes: number,
+    forwardStart: number,
+    stalled: boolean,
+    retry: BufferOperation,
+  ): BufferOperation[] {
+    const removeOps: BufferOperation[] = [];
+    const buffered = BufferHelper.getBuffered(sb);
+    if (!buffered.length) {
+      return removeOps;
+    }
+    if (stalled) {
+      // Flush all of it, once per append
+      if (retry.label !== 'flushed') {
+        retry.label = 'flushed';
+        removeOps.push(this.getFlushOp(type, 0, Number.POSITIVE_INFINITY));
+      }
+      return removeOps;
+    }
+    if (eviction.evictEnd > 0 && eviction.evictEnd > buffered.start(0)) {
+      removeOps.push(this.getFlushOp(type, 0, eviction.evictEnd));
+    }
+    if (eviction.evictBytes < appendBytes) {
+      for (let i = 0; i < buffered.length; i++) {
+        if (buffered.start(i) > forwardStart) {
+          removeOps.push(
+            this.getFlushOp(type, buffered.start(i), Number.POSITIVE_INFINITY),
+          );
+          break;
+        }
+      }
+    }
+    if (removeOps.length) {
+      retry.label = 'retry';
+    }
+    return removeOps;
   }
 
   // LoadStats identifies one load across live Fragment replacements.
@@ -1571,11 +1826,7 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     }
 
     if (targetBackBufferPosition > 0) {
-      this.flushBackBuffer(
-        currentTime,
-        targetDuration,
-        targetBackBufferPosition,
-      );
+      this.flushBackBuffer(targetBackBufferPosition);
     }
 
     if (
@@ -1624,7 +1875,7 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     }
 
     const flushEnd =
-      this.getEarliestElementaryStreamStart(frag) - LOOP_FLUSH_SAFETY_MARGIN;
+      getEarliestElementaryStreamStart(frag) - FLUSH_SAFETY_MARGIN;
     if (flushEnd <= 0) {
       return 0;
     }
@@ -1635,29 +1886,12 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     return flushEnd;
   }
 
-  private getEarliestElementaryStreamStart(frag: MediaFragment): number {
-    const { audio, video, audiovideo } = frag.elementaryStreams;
-    let earliest = frag.start;
-    if (audiovideo) {
-      earliest = Math.min(earliest, audiovideo.startDTS);
-    } else {
-      if (audio) {
-        earliest = Math.min(earliest, audio.startDTS);
-      }
-      if (video) {
-        earliest = Math.min(earliest, video.startDTS);
-      }
-    }
-    return earliest;
-  }
-
   private flushBackBuffer(
-    currentTime: number,
-    targetDuration: number,
     targetBackBufferPosition: number,
+    skipType?: SourceBufferName,
   ) {
     this.sourceBuffers.forEach(([type, sb]) => {
-      if (sb) {
+      if (sb && type !== skipType) {
         const buffered = BufferHelper.getBuffered(sb);
         // when target buffer start exceeds actual buffer start
         if (
@@ -2560,4 +2794,8 @@ function isFragmentFullyBuffered(
 ): boolean {
   // .05 BUFFER_APPEND_NO_PROGRESS coverage tolerance accounts for large composition times
   return fragment.duration - coverage <= 0.05;
+}
+
+function toMegabytes(bytes: number): string {
+  return (bytes / 1048576).toFixed(1);
 }

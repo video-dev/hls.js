@@ -6,14 +6,14 @@
   ],
   "tolerance": 0.02,
   "files": {
-    "hls.js": 283783,
-    "hls.min.js": 153423,
-    "hls.mjs": 267422,
-    "hls.min.mjs": 147479,
-    "hls.light.js": 188088,
-    "hls.light.min.js": 99919,
-    "hls.light.mjs": 178321,
-    "hls.light.min.mjs": 97137,
+    "hls.js": 285783,
+    "hls.min.js": 154723,
+    "hls.mjs": 269422,
+    "hls.min.mjs": 148779,
+    "hls.light.js": 190088,
+    "hls.light.min.js": 101919,
+    "hls.light.mjs": 180321,
+    "hls.light.min.mjs": 99137,
     "hls.worker.js": 35918
   }
 }

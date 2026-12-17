@@ -2319,6 +2319,7 @@ export default class BaseStreamController
   }
 
   protected reduceLengthAndFlushBuffer(data: ErrorData): boolean {
+    const bufferFull = data.details === ErrorDetails.BUFFER_FULL_ERROR;
     // if in appending state
     if (this.state === State.PARSING || this.state === State.PARSED) {
       const frag = data.frag;
@@ -2330,7 +2331,12 @@ export default class BaseStreamController
       // 0.5 : tolerance needed as some browsers stalls playback before reaching buffered end
       // reduce max buf len if current position is buffered
       const buffered = bufferedInfo && bufferedInfo.len > 0.5;
-      if (buffered) {
+      if (bufferFull) {
+        if (data.errorAction?.resolved) {
+          // Buffer-controller holds the append until playback frees space
+          return false;
+        }
+      } else if (buffered) {
         this.reduceMaxBufferLength(bufferedInfo.len, frag?.duration || 10);
       }
       const flushBuffer = !buffered;
@@ -2353,7 +2359,11 @@ export default class BaseStreamController
         );
       }
       if (frag) {
-        this.fragmentTracker.removeFragment(frag);
+        if (bufferFull && data.levelRetry === false && isMediaFragment(frag)) {
+          this.markSourceBufferErrorGap(frag);
+        } else {
+          this.fragmentTracker.removeFragment(frag);
+        }
         this.nextLoadPosition = frag.start;
       }
       this.resetLoadingState();

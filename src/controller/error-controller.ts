@@ -256,15 +256,37 @@ export default class ErrorController
         data.errorAction.flags |=
           ErrorActionFlags.ResetMediaSource | ErrorActionFlags.SwitchToSDR;
         return;
+      case ErrorDetails.BUFFER_FULL_ERROR: {
+        const { errorAction, frag, buffer } = data;
+        // Switch to a lower level when appends exceeded appendErrorMaxRetry, or in auto mode when the SourceBuffer cannot hold two segments of this one
+        const switchAction =
+          data.parent === PlaylistLevelType.MAIN &&
+          (!errorAction ||
+            (hls.autoLevelEnabled &&
+              frag &&
+              buffer !== undefined &&
+              buffer < 2 * frag.duration))
+            ? this.getLevelSwitchAction(data, data.level)
+            : null;
+        if (switchAction?.nextAutoLevel !== undefined) {
+          data.errorAction = switchAction;
+        } else if (!errorAction) {
+          // Let the stream controller skip the segment
+          data.levelRetry = false;
+          data.errorAction = createDoNothingErrorAction();
+        }
+        return;
+      }
       case ErrorDetails.INTERNAL_EXCEPTION:
       case ErrorDetails.BUFFER_APPENDING_ERROR:
       case ErrorDetails.BUFFER_APPEND_NO_PROGRESS:
-      case ErrorDetails.BUFFER_FULL_ERROR:
       case ErrorDetails.LEVEL_SWITCH_ERROR:
       case ErrorDetails.BUFFER_STALLED_ERROR:
       case ErrorDetails.BUFFER_SEEK_OVER_HOLE:
       case ErrorDetails.BUFFER_NUDGE_ON_STALL:
-        data.errorAction = createDoNothingErrorAction();
+        if (!data.errorAction) {
+          data.errorAction = createDoNothingErrorAction();
+        }
         return;
     }
 
@@ -365,7 +387,10 @@ export default class ErrorController
       const errorDetails = data.details;
       level.loadError++;
       level.loadErrorTime = self.performance.now();
-      if (errorDetails === ErrorDetails.BUFFER_APPEND_ERROR) {
+      if (
+        errorDetails === ErrorDetails.BUFFER_APPEND_ERROR ||
+        errorDetails === ErrorDetails.BUFFER_FULL_ERROR
+      ) {
         level.fragmentError++;
       }
       // Search for next level to retry
@@ -408,6 +433,12 @@ export default class ErrorController
         ) {
           const levelCandidate = levels[candidate];
 
+          if (
+            errorDetails === ErrorDetails.BUFFER_FULL_ERROR &&
+            levelCandidate.maxBitrate >= level.maxBitrate
+          ) {
+            continue;
+          }
           // Skip level switch if GAP tag is found in next level at same position
           if (
             errorDetails === ErrorDetails.FRAG_GAP &&
