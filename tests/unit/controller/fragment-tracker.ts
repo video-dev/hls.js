@@ -815,6 +815,7 @@ describe('FragmentTracker', function () {
 
       expect(eviction).to.deep.equal({
         bufferedBytes: 0,
+        bufferedSeconds: 0,
         evictEnd: 0,
         evictBytes: 0,
       });
@@ -841,6 +842,7 @@ describe('FragmentTracker', function () {
 
       expect(eviction).to.deep.equal({
         bufferedBytes: 1500,
+        bufferedSeconds: 30,
         evictEnd: 19.75,
         evictBytes: 1000,
       });
@@ -891,6 +893,7 @@ describe('FragmentTracker', function () {
 
       expect(eviction).to.deep.equal({
         bufferedBytes: 2000,
+        bufferedSeconds: 20,
         evictEnd: 19.75,
         evictBytes: 1000,
       });
@@ -966,6 +969,7 @@ describe('FragmentTracker', function () {
 
       expect(eviction).to.deep.equal({
         bufferedBytes: 1000,
+        bufferedSeconds: 10,
         evictEnd: 0,
         evictBytes: 0,
       });
@@ -989,6 +993,7 @@ describe('FragmentTracker', function () {
 
       expect(eviction).to.deep.equal({
         bufferedBytes: 1000,
+        bufferedSeconds: 10,
         evictEnd: 0,
         evictBytes: 0,
       });

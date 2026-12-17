@@ -1604,7 +1604,12 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     }
     const segmentBytes = getFragmentBytes(frag) * share;
     const fallback: QuotaFallback = {
-      buffer: segmentBytes ? (bufferedBytes * frag.duration) / segmentBytes : 0,
+      buffer: segmentBytes
+        ? Math.min(
+            (bufferedBytes * frag.duration) / segmentBytes,
+            eviction.bufferedSeconds,
+          )
+        : 0,
       bufferInfo,
       bytes: appendBytes,
       level: frag.level,

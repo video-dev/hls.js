@@ -2144,6 +2144,7 @@ export class FragmentTracker implements ComponentAPI {
     // (undocumented)
     getQuotaEviction(sourceBufferName: SourceBufferName, levelType: PlaylistLevelType, playingFrag: MediaFragment | null, buffered: TimeRanges, bytesNeeded: number, share: number): {
         bufferedBytes: number;
+        bufferedSeconds: number;
         evictEnd: number;
         evictBytes: number;
     };

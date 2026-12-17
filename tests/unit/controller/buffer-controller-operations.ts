@@ -723,9 +723,14 @@ describe('BufferController with attached media', function () {
       });
     }
 
-    function stubEviction(evictEnd: number, bufferedBytes: number) {
+    function stubEviction(
+      evictEnd: number,
+      bufferedBytes: number,
+      bufferedSeconds: number = Number.POSITIVE_INFINITY,
+    ) {
       return sandbox.stub(fragmentTracker, 'getQuotaEviction').returns({
         bufferedBytes,
+        bufferedSeconds,
         evictEnd,
         evictBytes: evictEnd > 0 ? 2000 : 0,
       });
@@ -891,6 +896,19 @@ describe('BufferController with attached media', function () {
       expect(error.buffer).to.equal(30);
     });
 
+    it('caps the estimate at the seconds buffered when the failing segment is smaller than those buffered', function () {
+      getMockBuffer('video').appendBuffer.throws(quotaError());
+      setSourceBufferBufferedRange(bufferController, 'video', 20, 30);
+      stubEviction(0, 3000, 10);
+      const frag = createMediaFragment(3, 30, 10);
+      frag.stats.total = appendBytes;
+
+      appendVideo(frag);
+
+      const [error] = bufferFullErrors();
+      expect(error.buffer).to.equal(10);
+    });
+
     it('scales buffered fragment bytes by the media append share of the chunk', function () {
       getMockBuffer('video').appendBuffer.onFirstCall().throws(quotaError());
       setSourceBufferBufferedRange(bufferController, 'video', 0, 30);
@@ -1033,6 +1051,7 @@ describe('BufferController with attached media', function () {
       const evictionStub = stubEviction(0, nearBaselineBytes);
       evictionStub.onFirstCall().returns({
         bufferedBytes: nearBaselineBytes,
+        bufferedSeconds: Number.POSITIVE_INFINITY,
         evictEnd: 9.75,
         evictBytes: 2000,
       });
@@ -1183,6 +1202,7 @@ describe('BufferController with attached media', function () {
 
       evictionStub.returns({
         bufferedBytes: nearBaselineBytes,
+        bufferedSeconds: Number.POSITIVE_INFINITY,
         evictEnd: 29.75,
         evictBytes: 2000,
       });
@@ -1305,6 +1325,7 @@ describe('BufferController with attached media', function () {
       (bufferController as any).resetQueue();
       evictionStub.returns({
         bufferedBytes: nearBaselineBytes,
+        bufferedSeconds: Number.POSITIVE_INFINITY,
         evictEnd: 9.75,
         evictBytes: 2000,
       });

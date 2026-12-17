@@ -1648,7 +1648,7 @@ export default class StreamController
       quota.seconds = Math.min(quota.seconds, buffer);
     }
     this.warn(
-      `Limiting forward buffer to an estimated ${sourceBufferName} SourceBuffer quota of ${bitrate ? `${Math.round((buffer * bitrate) / 8388608)} MB` : `${buffer.toFixed(1)}s`} at level ${frag.level}`,
+      `Limiting forward buffer to an estimated ${sourceBufferName} SourceBuffer quota of ${buffer.toFixed(1)}s${bitrate ? ` at ${bitrate}bps` : ''}`,
     );
   }
 

@@ -549,10 +549,16 @@ export class FragmentTracker implements ComponentAPI {
     buffered: TimeRanges,
     bytesNeeded: number,
     share: number,
-  ): { bufferedBytes: number; evictEnd: number; evictBytes: number } {
+  ): {
+    bufferedBytes: number;
+    bufferedSeconds: number;
+    evictEnd: number;
+    evictBytes: number;
+  } {
     const { fragments } = this;
     const candidates: MediaFragment[] = [];
     let bufferedBytes = 0;
+    let bufferedSeconds = 0;
     Object.keys(fragments).forEach((key) => {
       const entity = fragments[key];
       if (!entity?.buffered || entity.body.type !== levelType) {
@@ -568,6 +574,7 @@ export class FragmentTracker implements ComponentAPI {
       }
       const frag = entity.body;
       bufferedBytes += getFragmentBytes(frag) * share;
+      bufferedSeconds += frag.duration;
       if (playingFrag && frag.start < playingFrag.start) {
         candidates.push(frag);
       }
@@ -589,7 +596,12 @@ export class FragmentTracker implements ComponentAPI {
         );
       }
     }
-    return { bufferedBytes, evictEnd: Math.max(evictEnd, 0), evictBytes };
+    return {
+      bufferedBytes,
+      bufferedSeconds,
+      evictEnd: Math.max(evictEnd, 0),
+      evictBytes,
+    };
   }
 
   public removeFragmentsInRange(
