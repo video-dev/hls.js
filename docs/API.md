@@ -3207,8 +3207,8 @@ Full list of errors is described below:
   - data: { type : `MEDIA_ERROR`, details : `Hls.ErrorDetails.MEDIA_SOURCE_REQUIRES_RESET`, fatal : `true` or `false`, error : Error }
 - `Hls.ErrorDetails.BUFFER_STALLED_ERROR` - raised when playback is stuck because buffer is running out of data
   - data: { type : `MEDIA_ERROR`, details : `Hls.ErrorDetails.BUFFER_STALLED_ERROR`, fatal : `true` or `false`, buffer : buffer length (optional) }
-- `Hls.ErrorDetails.BUFFER_FULL_ERROR` - raised when no data can be appended anymore in media buffer because it is full. this error is recovered by reducing the max buffer length.
-  - data: { type : `MEDIA_ERROR`, details : `Hls.ErrorDetails.BUFFER_FULL_ERROR`, fatal : `false` }
+- `Hls.ErrorDetails.BUFFER_FULL_ERROR` - raised when an append fails with `QuotaExceededError` and evicting the back buffer does not free enough space. While the playhead is buffered, hls.js holds the append (`errorAction.resolved`) and retries it when playback leaves the playing segment or stalls at the end of the buffer. With automatic level selection, hls.js switches to a lower level when the SourceBuffer cannot hold two segments, or after `appendErrorMaxRetry` failed appends; at the lowest level the segment is then skipped as a gap. Forward buffering is limited to the estimated quota until a new source loads. Never fatal.
+  - data: { type : `MEDIA_ERROR`, details : `Hls.ErrorDetails.BUFFER_FULL_ERROR`, fatal : `false`, error : the `QuotaExceededError`, sourceBufferName, buffer : estimated seconds of the segment's level the SourceBuffer can hold (`0` if it was empty), bufferInfo, bytes : append size, level, reason, errorAction, levelRetry, frag, part, chunkMeta }
 - `Hls.ErrorDetails.BUFFER_SEEK_OVER_HOLE` - raised after hls.js seeks over a buffer hole to unstuck the playback,
   - data: { type : `MEDIA_ERROR`, details : `Hls.ErrorDetails.BUFFER_SEEK_OVER_HOLE`, fatal : `false`, hole : hole duration }
 - `Hls.ErrorDetails.BUFFER_NUDGE_ON_STALL` - raised when playback is stuck although currentTime is in a buffered area

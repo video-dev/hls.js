@@ -29,6 +29,7 @@ import type { FragmentTracker } from '../../../src/controller/fragment-tracker';
 import type StreamController from '../../../src/controller/stream-controller';
 import type { MediaFragment } from '../../../src/loader/fragment';
 import type { ParsedMultivariantPlaylist } from '../../../src/loader/m3u8-parser';
+import type { SourceBufferName } from '../../../src/types/buffer';
 import type { BufferAppendedData, ErrorData } from '../../../src/types/events';
 import type { LevelAttributes } from '../../../src/types/level';
 import type { TimestampOffset } from '../../../src/utils/timescale-conversion';
@@ -491,6 +492,316 @@ describe('StreamController', function () {
         appendsWithoutProgress: 99,
       });
       expect(frag.gap).to.not.equal(true);
+    });
+  });
+
+  describe('onError BUFFER_FULL_ERROR', function () {
+    const bitrate = 8000000;
+    const bufferFullError = (
+      frag: MediaFragment,
+      buffer: number,
+      resolved: boolean,
+      sourceBufferName: SourceBufferName = 'video',
+      parent: PlaylistLevelType = PlaylistLevelType.MAIN,
+    ): ErrorData => ({
+      type: ErrorTypes.MEDIA_ERROR,
+      details: ErrorDetails.BUFFER_FULL_ERROR,
+      fatal: false,
+      error: new DOMException('SourceBuffer is full', 'QuotaExceededError'),
+      parent,
+      sourceBufferName,
+      frag,
+      buffer,
+      errorAction: resolved
+        ? { action: 0, flags: 0, resolved: true }
+        : { action: 0, flags: 0 },
+    });
+
+    beforeEach(function () {
+      const levels: any[] = [];
+      levels[mockFragments[1].level] = { maxBitrate: bitrate };
+      (streamController as any).levels = levels;
+    });
+
+    it('limits the forward buffer to the estimated SourceBuffer quota at each level bitrate and keeps waiting for a held append', function () {
+      const { maxMaxBufferLength } = hls.config;
+      const removeFragmentSpy = sinon.spy(fragmentTracker, 'removeFragment');
+      streamController['state'] = State.PARSING;
+
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(mockFragments[1], 45, true),
+      );
+
+      // 45 s at the failing bitrate, less the playing and next 10 s segments
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(25);
+      expect(streamController['getQuotaBufferLength'](bitrate / 4)).to.equal(
+        160,
+      );
+      expect(streamController['getQuotaBufferLength'](bitrate * 2)).to.equal(
+        10,
+      );
+      expect(hls.config.maxMaxBufferLength).to.equal(maxMaxBufferLength);
+      expect(streamController['state']).to.equal(State.PARSING);
+      expect(removeFragmentSpy).to.not.have.been.called;
+    });
+
+    it('drops the fragment to reload it when buffer-controller did not hold the append', function () {
+      const frag = mockFragments[1];
+      const removeFragmentSpy = sinon.spy(fragmentTracker, 'removeFragment');
+      streamController['state'] = State.PARSING;
+
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(frag, 45, false),
+      );
+
+      expect(streamController['state']).to.equal(State.IDLE);
+      expect(removeFragmentSpy).to.have.been.calledWith(frag);
+    });
+
+    it('ignores the estimate from an empty SourceBuffer', function () {
+      streamController['state'] = State.PARSING;
+
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(mockFragments[1], 0, false),
+      );
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(
+        Number.POSITIVE_INFINITY,
+      );
+    });
+
+    it('clears the SourceBuffer quota limit when a new source loads', function () {
+      streamController['state'] = State.PARSING;
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(mockFragments[1], 45, true),
+      );
+
+      streamController['onManifestLoading']();
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(
+        Number.POSITIVE_INFINITY,
+      );
+    });
+
+    it('limits the forward buffer to the smallest SourceBuffer quota', function () {
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(mockFragments[1], 90, true),
+      );
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(
+          mockFragments[1],
+          50,
+          true,
+          'audio',
+          PlaylistLevelType.AUDIO,
+        ),
+      );
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(30);
+      expect(streamController['getQuotaBufferLength'](bitrate * 2)).to.equal(
+        25,
+      );
+      expect(streamController['getQuotaBufferLength'](bitrate / 4)).to.equal(
+        30,
+      );
+    });
+
+    it('keeps the smaller estimate when a later error reports more room', function () {
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(mockFragments[1], 45, true),
+      );
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(mockFragments[1], 60, true),
+      );
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(25);
+    });
+
+    it('keeps an alternate audio SourceBuffer quota when switching to a track in the same audio group', function () {
+      streamController['onAudioTrackSwitching'](Events.AUDIO_TRACK_SWITCHING, {
+        groupId: 'aac-160',
+        url: 'audio-en.m3u8',
+      } as any);
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(
+          mockFragments[1],
+          45,
+          true,
+          'audio',
+          PlaylistLevelType.AUDIO,
+        ),
+      );
+
+      streamController['onAudioTrackSwitching'](Events.AUDIO_TRACK_SWITCHING, {
+        groupId: 'aac-160',
+        url: 'audio-es.m3u8',
+      } as any);
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(25);
+    });
+
+    it('drops an alternate audio SourceBuffer quota when switching to another audio group, keeping the main quota', function () {
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(mockFragments[1], 90, true),
+      );
+      streamController['onAudioTrackSwitching'](Events.AUDIO_TRACK_SWITCHING, {
+        groupId: 'aac-160',
+        url: 'audio-en.m3u8',
+      } as any);
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(
+          mockFragments[1],
+          45,
+          true,
+          'audio',
+          PlaylistLevelType.AUDIO,
+        ),
+      );
+
+      streamController['onAudioTrackSwitching'](Events.AUDIO_TRACK_SWITCHING, {
+        groupId: 'ec3-768',
+        url: 'audio-atmos.m3u8',
+      } as any);
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(70);
+    });
+
+    it('keeps an alternate audio SourceBuffer quota the same at every level bitrate', function () {
+      streamController['state'] = State.PARSING;
+
+      streamController['onError'](
+        Events.ERROR,
+        bufferFullError(
+          mockFragments[1],
+          45,
+          true,
+          'audio',
+          PlaylistLevelType.AUDIO,
+        ),
+      );
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(25);
+      expect(streamController['getQuotaBufferLength'](bitrate / 4)).to.equal(
+        25,
+      );
+      expect(streamController['state']).to.equal(State.PARSING);
+    });
+  });
+
+  describe('BUFFER_FULL_ERROR level switch', function () {
+    const twoLevels = `#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360
+http://www.example.com/low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080
+http://www.example.com/high.m3u8`;
+
+    const levelBufferFullError = (
+      level: number,
+      buffer: number,
+      errorAction?: ErrorData['errorAction'],
+    ): ErrorData => {
+      const frag = new Fragment(PlaylistLevelType.MAIN, '') as MediaFragment;
+      frag.sn = 3;
+      frag.level = level;
+      frag.setStart(30);
+      frag.duration = 10;
+      return {
+        type: ErrorTypes.MEDIA_ERROR,
+        details: ErrorDetails.BUFFER_FULL_ERROR,
+        fatal: false,
+        error: new DOMException('SourceBuffer is full', 'QuotaExceededError'),
+        parent: PlaylistLevelType.MAIN,
+        sourceBufferName: 'video',
+        frag,
+        level,
+        buffer,
+        errorAction,
+      };
+    };
+    const heldAction = () => ({ action: 0, flags: 0, resolved: true });
+
+    it('switches to a lower level and reloads after appendErrorMaxRetry', function () {
+      loadManifest(twoLevels);
+      hls.loadLevel = 1;
+      streamController['state'] = State.PARSING;
+      const data = levelBufferFullError(1, 0);
+
+      hls.trigger(Events.ERROR, data);
+
+      expect(data.errorAction?.nextAutoLevel).to.equal(0);
+      expect(data.errorAction?.resolved).to.equal(true);
+      expect(data.fatal).to.equal(false);
+      expect(data.frag?.gap).to.not.equal(true);
+      expect(streamController['state']).to.equal(State.WAITING_LEVEL);
+    });
+
+    it('marks the fragment as a gap when no lower level is available', function () {
+      loadManifest(twoLevels);
+      hls.loadLevel = 0;
+      streamController['state'] = State.PARSING;
+      const data = levelBufferFullError(0, 0);
+
+      hls.trigger(Events.ERROR, data);
+
+      expect(data.errorAction?.nextAutoLevel).to.equal(undefined);
+      expect(data.levelRetry).to.equal(false);
+      expect(data.fatal).to.equal(false);
+      expect(data.frag?.gap).to.equal(true);
+    });
+
+    it('switches a held append to a lower level when the SourceBuffer cannot hold two of its segments', function () {
+      loadManifest(twoLevels);
+      hls.nextLoadLevel = 1;
+      streamController['state'] = State.PARSING;
+      const held = heldAction();
+      const data = levelBufferFullError(1, 15, held);
+
+      hls.trigger(Events.ERROR, data);
+
+      expect(data.errorAction).to.not.equal(held);
+      expect(data.errorAction?.nextAutoLevel).to.equal(0);
+      expect(data.fatal).to.equal(false);
+      expect(hls.levels[1].fragmentError).to.equal(1);
+      expect(streamController['state']).to.equal(State.WAITING_LEVEL);
+    });
+
+    it('keeps holding the append when the SourceBuffer can hold two segments', function () {
+      loadManifest(twoLevels);
+      hls.nextLoadLevel = 1;
+      streamController['state'] = State.PARSING;
+      const held = heldAction();
+      const data = levelBufferFullError(1, 25, held);
+
+      hls.trigger(Events.ERROR, data);
+
+      expect(data.errorAction).to.equal(held);
+      expect(hls.levels[1].loadError).to.equal(0);
+      expect(streamController['state']).to.equal(State.PARSING);
+    });
+
+    it('keeps holding the append on a manually selected level', function () {
+      loadManifest(twoLevels);
+      hls.loadLevel = 1;
+      streamController['state'] = State.PARSING;
+      const held = heldAction();
+      const data = levelBufferFullError(1, 15, held);
+
+      hls.trigger(Events.ERROR, data);
+
+      expect(data.errorAction).to.equal(held);
+      expect(hls.loadLevel).to.equal(1);
+      expect(streamController['state']).to.equal(State.PARSING);
     });
   });
 
