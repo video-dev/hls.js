@@ -130,7 +130,8 @@ export class InterstitialEvent {
       return true;
     }
     const assetOffset = this.assetList[assetIndex]?.startOffset || 0;
-    return assetOffset > playoutLimit;
+    // An asset that starts at the playout limit has no time left to play (same comparison as `reachedPlayout`)
+    return assetOffset >= playoutLimit;
   }
 
   public findAssetIndex(asset: InterstitialAssetItem): number {
