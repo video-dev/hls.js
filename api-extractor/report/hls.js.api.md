@@ -2135,11 +2135,17 @@ export class FragmentTracker implements ComponentAPI {
     fragBuffered(frag: MediaFragment, force?: true): FragmentEntity | undefined;
     gapFragments(): MediaFragment[];
     getAppendedFrag(position: number, levelType: PlaylistLevelType): MediaFragment | Part | null;
-    getBackBufferEvictionEnd(beforePosition: number, levelType: PlaylistLevelType, bytesNeeded: number): number;
     getBufferedFrag(position: number, levelType: PlaylistLevelType): MediaFragment | null;
     // (undocumented)
     getFragAtPos(position: number, levelType: PlaylistLevelType, buffered?: boolean): MediaFragment | null;
     getPartialFragment(time: number): MediaFragment | null;
+    // (undocumented)
+    getQuotaEviction(sourceBufferName: SourceBufferName, levelType: PlaylistLevelType, playingFrag: MediaFragment | null, buffered: TimeRanges, bytesNeeded: number, share: number): {
+        bufferedBytes: number;
+        bufferedSeconds: number;
+        evictEnd: number;
+        evictBytes: number;
+    };
     // (undocumented)
     getState(fragment: Fragment): FragmentState;
     // (undocumented)

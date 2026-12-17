@@ -239,5 +239,28 @@ describe('BufferOperationQueue tests', function () {
       expect(operationQueue.queues.audio).to.have.length(1);
       expect(operationQueue.queues.audio[0]).to.equal(nextOp);
     });
+
+    it('removes block-quota ops from a queue head', function () {
+      const blockOp: BufferOperation = {
+        label: 'block-quota',
+        execute: () => {},
+        onStart: () => {},
+        onComplete: () => {},
+        onError: () => {},
+      };
+      const nextOp: BufferOperation = {
+        label: 'append',
+        execute: () => {},
+        onStart: () => {},
+        onComplete: () => {},
+        onError: () => {},
+      };
+      operationQueue.queues.video.push(blockOp, nextOp);
+
+      operationQueue.removeBlockers();
+
+      expect(operationQueue.queues.video).to.have.length(1);
+      expect(operationQueue.queues.video[0]).to.equal(nextOp);
+    });
   });
 });

@@ -8,6 +8,7 @@ import { Events } from '../events';
 import { changeTypeSupported } from '../is-supported';
 import { ElementaryStreamTypes, isMediaFragment } from '../loader/fragment';
 import { getAESAdjustments } from '../loader/fragment-loader';
+import { DEFAULT_TARGET_DURATION } from '../loader/level-details';
 import { LoaderContextType, PlaylistLevelType } from '../types/loader';
 import { ChunkMetadata } from '../types/transmuxer';
 import { BufferHelper } from '../utils/buffer-helper';
@@ -74,6 +75,8 @@ export default class StreamController
   private _forceStartLoad: boolean = false;
   private _hasEnoughToStart: boolean = false;
   private altAudio: AlternateAudio = AlternateAudio.DISABLED;
+  private sourceBufferQuota: { bits: number; seconds: number } | null = null;
+  private audioGroupId?: string;
   private audioOnly: boolean = false;
   private _couldBacktrack: boolean = false;
   private _backtrackFragment: Fragment | undefined = undefined;
@@ -316,7 +319,10 @@ export default class StreamController
     const bufferLen = bufferInfo.len;
 
     // compute max Buffer Length that we could get from this load level, based on level bitrate. don't buffer more than 60 MB and more than 30s
-    const maxBufLen = this.getMaxBufferLength(levelInfo.maxBitrate);
+    const maxBufLen = Math.min(
+      this.getMaxBufferLength(levelInfo.maxBitrate),
+      this.getQuotaBufferLength(levelInfo.maxBitrate),
+    );
 
     // Stay idle if we are still with buffer margins
     if (bufferLen >= maxBufLen) {
@@ -580,6 +586,7 @@ export default class StreamController
     this.backtrackFragment = undefined;
     this.altAudio = AlternateAudio.DISABLED;
     this.audioOnly = false;
+    this.sourceBufferQuota = null;
   }
 
   private onManifestParsed(
@@ -855,6 +862,13 @@ export default class StreamController
     data: AudioTrackSwitchingData,
   ) {
     const hls = this.hls;
+    // Alternate audio estimates hold for tracks in the same audio group (same encoding)
+    if (this.audioGroupId !== data.groupId) {
+      this.audioGroupId = data.groupId;
+      if (this.sourceBufferQuota) {
+        this.sourceBufferQuota.seconds = Number.POSITIVE_INFINITY;
+      }
+    }
     // if any URL found on new audio track, it is an alternate audio track
     const fromAltAudio = this.altAudio !== AlternateAudio.DISABLED;
     const altAudio = useAlternateAudio(data.url, hls);
@@ -1063,6 +1077,7 @@ export default class StreamController
         }
         break;
       case ErrorDetails.BUFFER_FULL_ERROR:
+        this.setSourceBufferQuota(data);
         if (data.parent !== 'main') {
           return;
         }
@@ -1587,7 +1602,53 @@ export default class StreamController
     if (!levelInfo) {
       return this.config.maxBufferLength;
     }
-    return this.getMaxBufferLength(levelInfo.maxBitrate);
+    return Math.min(
+      this.getMaxBufferLength(levelInfo.maxBitrate),
+      this.getQuotaBufferLength(levelInfo.maxBitrate),
+    );
+  }
+
+  // Forward buffer length that leaves room for the playing and next segments in every SourceBuffer's estimated quota
+  private getQuotaBufferLength(levelBitrate: number): number {
+    const quota = this.sourceBufferQuota;
+    if (!quota) {
+      return Number.POSITIVE_INFINITY;
+    }
+    const targetDuration =
+      this.getLevelDetails()?.levelTargetDuration || DEFAULT_TARGET_DURATION;
+    return Math.max(
+      Math.min(quota.seconds, quota.bits / levelBitrate) - 2 * targetDuration,
+      targetDuration,
+    );
+  }
+
+  private setSourceBufferQuota({
+    frag,
+    buffer,
+    parent,
+    sourceBufferName,
+  }: ErrorData) {
+    if (!frag || !buffer || !sourceBufferName) {
+      // An empty SourceBuffer says nothing about its capacity
+      return;
+    }
+    const quota = (this.sourceBufferQuota ||= {
+      bits: Number.POSITIVE_INFINITY,
+      seconds: Number.POSITIVE_INFINITY,
+    });
+    // Main estimates are in seconds of that level's segments, so they scale with level bitrate; alternate audio estimates do not
+    const bitrate =
+      parent === PlaylistLevelType.MAIN
+        ? this.levels?.[frag.level]?.maxBitrate
+        : 0;
+    if (bitrate) {
+      quota.bits = Math.min(quota.bits, buffer * bitrate);
+    } else {
+      quota.seconds = Math.min(quota.seconds, buffer);
+    }
+    this.warn(
+      `Limiting forward buffer to an estimated ${sourceBufferName} SourceBuffer quota of ${buffer.toFixed(1)}s${bitrate ? ` at ${bitrate}bps` : ''}`,
+    );
   }
 
   private backtrack(frag: Fragment) {
