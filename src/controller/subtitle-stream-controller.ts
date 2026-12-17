@@ -50,6 +50,7 @@ export class SubtitleStreamController
   private currentTrackId: number = -1;
   private tracksBuffered: Array<TimeRange[] | undefined> = [];
   private mainDetails: LevelDetails | null = null;
+  private pendingLiveSubtitle: TrackLoadedData | null = null;
 
   constructor(
     hls: Hls,
@@ -70,6 +71,7 @@ export class SubtitleStreamController
     this.unregisterListeners();
     super.onHandlerDestroying();
     this.mainDetails = null;
+    this.pendingLiveSubtitle = null;
   }
 
   protected registerListeners() {
@@ -110,6 +112,7 @@ export class SubtitleStreamController
   protected onManifestLoading() {
     super.onManifestLoading();
     this.mainDetails = null;
+    this.pendingLiveSubtitle = null;
   }
 
   protected onMediaDetaching(
@@ -118,6 +121,7 @@ export class SubtitleStreamController
   ) {
     this.tracksBuffered = [];
     super.onMediaDetaching(event, data);
+    this.pendingLiveSubtitle = null;
   }
 
   private onLevelLoaded(event: Events.LEVEL_LOADED, data: LevelLoadedData) {
@@ -125,6 +129,11 @@ export class SubtitleStreamController
       return;
     }
     this.mainDetails = data.details;
+    const pending = this.pendingLiveSubtitle;
+    this.pendingLiveSubtitle = null;
+    if (pending) {
+      this.onSubtitleTrackLoaded(Events.SUBTITLE_TRACK_LOADED, pending);
+    }
   }
 
   private onSubtitleFragProcessed(
@@ -230,6 +239,7 @@ export class SubtitleStreamController
     event: Events.SUBTITLE_TRACKS_UPDATED,
     { subtitleTracks }: SubtitleTracksUpdatedData,
   ) {
+    this.pendingLiveSubtitle = null;
     if (this.levels && subtitleOptionsIdentical(this.levels, subtitleTracks)) {
       this.levels = subtitleTracks.map(
         (mediaPlaylist) => new Level(mediaPlaylist),
@@ -253,6 +263,7 @@ export class SubtitleStreamController
     event: Events.SUBTITLE_TRACK_SWITCH,
     data: TrackSwitchedData,
   ) {
+    this.pendingLiveSubtitle = null;
     this.currentTrackId = data.id;
 
     this.abortCurrentFrag();
@@ -306,6 +317,13 @@ export class SubtitleStreamController
         return;
       }
       if (!mainDetails) {
+        // Reuse the live playlist once it can be aligned to the main timeline.
+        if (
+          trackId === currentTrackId &&
+          track.attrs['GROUP-ID'] === data.groupId
+        ) {
+          this.pendingLiveSubtitle = data;
+        }
         this.startFragRequested = false;
         return;
       }
