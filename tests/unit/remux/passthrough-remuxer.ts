@@ -623,6 +623,158 @@ describe('passthrough-remuxer', function () {
       expect(result.video!.firstKeyFramePTS).to.be.closeTo(10, 1e-6);
     });
   });
+
+  describe('edit list (elst) priming offsets', function () {
+    const AUDIO_TIMESCALE = 48000;
+    const PRIMING_SAMPLES = 2048;
+    const PRIMING_SECONDS = PRIMING_SAMPLES / AUDIO_TIMESCALE;
+
+    function remuxAudioSegment(
+      data: Uint8Array<ArrayBuffer>,
+      sn: number,
+      timeOffset: number,
+      duration: number,
+    ) {
+      return remuxer.remux(
+        audioTrack(),
+        passthroughTrack(data),
+        metadataTrack(),
+        userdataTrack(),
+        timeOffset,
+        true,
+        true,
+        PlaylistLevelType.AUDIO,
+        new ChunkMetadata(0, sn, 1, data.byteLength, -1, false, duration),
+      );
+    }
+
+    it('shifts audio PTS/DTS by -media_time/timescale while preserving initPTS', function () {
+      const initSegment = withEditList(
+        MP4.initSegment([audioInitTrack(AUDIO_TIMESCALE)] as any),
+        0,
+        [{ segmentDuration: 0, mediaTime: PRIMING_SAMPLES }],
+      );
+      remuxer.resetInitSegment(initSegment, 'mp4a.40.2', undefined, null);
+      // Main video track established initPTS = 0 at 12800 Hz
+      remuxer.resetTimeStamp({ baseTime: 0, timescale: 12800, trackId: 1 });
+
+      // Opening segment (94 AAC frames = 96256 samples = 2.005333 s):
+      // MSE trims the 2048 priming samples before t = 0 and buffers [0, 1.962667].
+      const firstSeg = audioMp4Fragment(0, Array(94).fill(1024));
+      const first = remuxAudioSegment(firstSeg, 0, 0, 96256 / AUDIO_TIMESCALE);
+
+      expect(first.audio, 'first audio track').to.exist;
+      expect(first.initSegment!.initPTS).to.equal(0);
+      expect(first.audio!.startPTS).to.equal(0);
+      expect(first.audio!.endPTS).to.be.closeTo(
+        96256 / AUDIO_TIMESCALE - PRIMING_SECONDS,
+        1e-9,
+      );
+      expect(first.audio!.startDTS).to.be.closeTo(-PRIMING_SECONDS, 1e-9);
+      expect(first.audio!.endDTS).to.be.closeTo(
+        96256 / AUDIO_TIMESCALE - PRIMING_SECONDS,
+        1e-9,
+      );
+
+      // Final 1-frame audio segment (#8194 repro: tfdt = 288768, 400-sample tail):
+      // raw range is [6.016, 6.024333], MSE buffers [5.973333, 5.981667].
+      const tailSeg = audioMp4Fragment(288768, [400]);
+      const tail = remuxAudioSegment(
+        tailSeg,
+        3,
+        288768 / AUDIO_TIMESCALE,
+        400 / AUDIO_TIMESCALE,
+      );
+
+      expect(tail.audio, 'tail audio track').to.exist;
+      expect(tail.initSegment!.initPTS).to.equal(0);
+      expect(tail.audio!.startPTS).to.be.closeTo(
+        (288768 - PRIMING_SAMPLES) / AUDIO_TIMESCALE,
+        1e-9,
+      );
+      expect(tail.audio!.endPTS).to.be.closeTo(
+        (288768 + 400 - PRIMING_SAMPLES) / AUDIO_TIMESCALE,
+        1e-9,
+      );
+    });
+
+    it('shifts video PTS/DTS and firstKeyFramePTS for a leading media edit', function () {
+      const VIDEO_TIMESCALE = 90000;
+      const CTS_OFFSET = 6006;
+      const initSegment = withEditList(
+        MP4.initSegment([videoInitTrack()] as any),
+        0,
+        [{ segmentDuration: 0, mediaTime: CTS_OFFSET }],
+      );
+      remuxer.resetInitSegment(initSegment, undefined, 'avc1.42001e', null);
+
+      const seg = mp4Fragment([
+        sample(3003, 4, CTS_OFFSET, 1),
+        sample(3003, 4, CTS_OFFSET, 0),
+      ]);
+      const result = remuxer.remux(
+        audioTrack(),
+        passthroughTrack(seg),
+        metadataTrack(),
+        userdataTrack(),
+        0,
+        true,
+        true,
+        PlaylistLevelType.MAIN,
+        new ChunkMetadata(0, 0, 1, seg.byteLength, -1, false, 6006 / 90000),
+      );
+
+      expect(result.video, 'video track').to.exist;
+      expect(result.initSegment!.initPTS).to.equal(0);
+      expect(result.video!.startPTS).to.be.closeTo(0, 1e-9);
+      expect(result.video!.endPTS).to.be.closeTo(6006 / VIDEO_TIMESCALE, 1e-9);
+      expect(result.video!.startDTS).to.be.closeTo(
+        -CTS_OFFSET / VIDEO_TIMESCALE,
+        1e-9,
+      );
+      expect(result.video!.firstKeyFramePTS).to.be.closeTo(
+        (3003 - CTS_OFFSET) / VIDEO_TIMESCALE,
+        1e-9,
+      );
+    });
+
+    it('does not flip syncOnAudio in a muxed stream when only audio has a priming edit list', function () {
+      const initSegment = withEditList(
+        MP4.initSegment([
+          videoInitTrack(),
+          audioInitTrack(AUDIO_TIMESCALE),
+        ] as any),
+        1,
+        [{ segmentDuration: 0, mediaTime: PRIMING_SAMPLES }],
+      );
+      remuxer.resetInitSegment(initSegment, 'mp4a.40.2', 'avc1.42001e', null);
+
+      const seg = muxedMp4Fragment(
+        [sample(90000, 24, 0)],
+        [16, 16],
+        false,
+        0,
+        0,
+        1024,
+      );
+      const result = remuxer.remux(
+        audioTrack(),
+        passthroughTrack(seg),
+        metadataTrack(),
+        userdataTrack(),
+        0,
+        true,
+        true,
+        PlaylistLevelType.MAIN,
+        new ChunkMetadata(0, 0, 1, seg.byteLength, -1, false, 1),
+      );
+
+      expect(result.initSegment!.trackId).to.equal(1);
+      expect(result.initSegment!.timescale).to.equal(90000);
+      expect(result.video!.startPTS).to.equal(0);
+      expect(result.video!.endPTS).to.equal(1);
+    });
+  });
 });
 
 function markVideoInitSegmentEncrypted(
@@ -649,6 +801,76 @@ function readUint32(buffer: Uint8Array, offset: number): number {
       buffer[offset + 3]) >>>
     0
   );
+}
+
+function withEditList(
+  initSegment: Uint8Array<ArrayBuffer>,
+  trackIndex: number,
+  entries: Array<{ segmentDuration: number; mediaTime: number }>,
+): Uint8Array<ArrayBuffer> {
+  const elstBody = new Uint8Array(8 + entries.length * 12);
+  writeUint32(elstBody, 4, entries.length);
+  entries.forEach((entry, i) => {
+    const off = 8 + i * 12;
+    writeUint32(elstBody, off, entry.segmentDuration);
+    writeUint32(elstBody, off + 4, entry.mediaTime >>> 0);
+    elstBody[off + 9] = 1; // media_rate_integer = 1
+  });
+  const edts = MP4.box(
+    0x65647473, // 'edts'
+    MP4.box(0x656c7374, elstBody), // 'elst'
+  );
+  const moov = findBox(initSegment, ['moov'])[0];
+  const trak = findBox(initSegment, ['moov', 'trak'])[trackIndex];
+  const moovStart = moov.byteOffset - initSegment.byteOffset - 8;
+  const trakStart = trak.byteOffset - initSegment.byteOffset - 8;
+  const insertAt = trakStart + trak.byteLength + 8;
+
+  const out = new Uint8Array(initSegment.byteLength + edts.byteLength);
+  out.set(initSegment.subarray(0, insertAt), 0);
+  out.set(edts, insertAt);
+  out.set(initSegment.subarray(insertAt), insertAt + edts.byteLength);
+  writeUint32(out, moovStart, moov.byteLength + 8 + edts.byteLength);
+  writeUint32(out, trakStart, trak.byteLength + 8 + edts.byteLength);
+  return out;
+}
+
+function audioMp4Fragment(
+  baseDecodeTime: number,
+  sampleDurations: number[],
+): Uint8Array<ArrayBuffer> {
+  const tfhd = new Uint8Array(8);
+  tfhd.set([0x00, 0x02, 0x00, 0x00]); // version 0, default-base-is-moof
+  writeUint32(tfhd, 4, 2); // track_ID
+  const tfdt = new Uint8Array(8);
+  writeUint32(tfdt, 4, baseDecodeTime);
+  const trun = new Uint8Array(12 + sampleDurations.length * 8);
+  trun.set([0x00, 0x00, 0x03, 0x01]); // data-offset + duration + size
+  writeUint32(trun, 4, sampleDurations.length);
+  sampleDurations.forEach((duration, i) => {
+    writeUint32(trun, 12 + i * 8, duration);
+    writeUint32(trun, 12 + i * 8 + 4, 16);
+  });
+  const moof = MP4.box(
+    types.moof,
+    MP4.box(types.mfhd, new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1])),
+    MP4.box(
+      types.traf,
+      MP4.box(types.tfhd, tfhd),
+      MP4.box(types.tfdt, tfdt),
+      MP4.box(types.trun, trun),
+    ),
+  );
+  const trunInMoof = findBox(moof, ['moof', 'traf', 'trun'])[0];
+  writeUint32(
+    moof,
+    trunInMoof.byteOffset - moof.byteOffset + 8,
+    moof.byteLength + 8,
+  );
+  return appendUint8Array(
+    moof,
+    MP4.mdat(new Uint8Array(sampleDurations.length * 16)),
+  ) as Uint8Array<ArrayBuffer>;
 }
 
 function trunSampleDurations(data: Uint8Array): number[] {
