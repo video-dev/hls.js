@@ -170,6 +170,16 @@ describe('IMSC1 TTML parser', function () {
       return cues[0].text;
     }
 
+    it('ignores XML comments and processing instructions inside cue text', function () {
+      const content =
+        'Hello <!--review--><span><?edit note?><![CDATA[world]]></span>';
+      expect(textOf(content)).to.equal('Hello world');
+    });
+
+    it('does not emit a cue for a paragraph containing only a comment', function () {
+      expect(cuesFor(ttmlWithText('<!--review-->'))).to.be.empty;
+    });
+
     it('keeps the text that comes before a span', function () {
       expect(textOf('Hello <span>world</span>')).to.equal('Hello world');
     });
