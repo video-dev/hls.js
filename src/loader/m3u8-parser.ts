@@ -940,7 +940,15 @@ function parseKey(
   const keyAttrs = new AttrList(keyTagAttributes, parsed);
   const decryptmethod = keyAttrs.METHOD ?? '';
   const decrypturi = keyAttrs.URI;
-  const decryptiv = keyAttrs.hexadecimalInteger('IV');
+  let decryptiv = keyAttrs.hexadecimalInteger('IV');
+  // RFC 8216 section 4.3.2.4: IV is a 128-bit unsigned integer written as a
+  // hexadecimal-sequence, which has no minimum length. Pad short values on the
+  // left so the IV is always the 16 bytes AES-CBC/CTR expects.
+  if (decryptiv && decryptiv.length < 16) {
+    const paddedIv = new Uint8Array(16);
+    paddedIv.set(decryptiv, 16 - decryptiv.length);
+    decryptiv = paddedIv;
+  }
   const decryptkeyformatversions = keyAttrs.KEYFORMATVERSIONS;
   // From RFC: This attribute is OPTIONAL; its absence indicates an implicit value of "identity".
   const decryptkeyformat = keyAttrs.KEYFORMAT ?? 'identity';

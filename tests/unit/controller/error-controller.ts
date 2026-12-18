@@ -671,7 +671,7 @@ segment.mp4
       server.respondWith('aes-128-init-segment.m3u8/bad.key', [
         200,
         {},
-        new ArrayBuffer(16),
+        new ArrayBuffer(8),
       ]);
       server.respondWith('aes-128-init-segment.m3u8/init.mp4', [
         200,
