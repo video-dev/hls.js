@@ -1,4 +1,4 @@
-import { getMediaSource } from './mediasource-helper';
+import { getMediaSource, isTypeSupported } from './mediasource-helper';
 import { isHEVC } from './mp4-tools';
 import { userAgentHevcSupportIsInaccurate } from './user-agent';
 
@@ -93,7 +93,7 @@ export function isCodecType(codec: string, type: CodecType): boolean {
 export function areCodecsMediaSourceSupported(
   codecs: string,
   type: CodecType,
-  preferManagedMediaSource = true,
+  preferManagedMediaSource = false,
 ): boolean {
   return !codecs
     .split(',')
@@ -106,10 +106,10 @@ export function areCodecsMediaSourceSupported(
 function isCodecMediaSourceSupported(
   codec: string,
   type: CodecType,
-  preferManagedMediaSource = true,
+  preferManagedMediaSource = false,
 ): boolean {
   const MediaSource = getMediaSource(preferManagedMediaSource);
-  return MediaSource?.isTypeSupported(mimeTypeForCodec(codec, type)) ?? false;
+  return isTypeSupported(MediaSource, mimeTypeForCodec(codec, type));
 }
 
 export function mimeTypeForCodec(codec: string, type: CodecType): string {
@@ -151,7 +151,7 @@ type LowerCaseCodecType = 'flac' | 'opus';
 
 function getCodecCompatibleNameLower(
   lowerCaseCodec: LowerCaseCodecType,
-  preferManagedMediaSource = true,
+  preferManagedMediaSource = false,
 ): string {
   if (CODEC_COMPATIBLE_NAMES[lowerCaseCodec]) {
     return CODEC_COMPATIBLE_NAMES[lowerCaseCodec]!;
@@ -180,7 +180,7 @@ function getCodecCompatibleNameLower(
       return codecsToCheck[i];
     } else if (
       codecsToCheck[i] === 'mp3' &&
-      getMediaSource(preferManagedMediaSource)?.isTypeSupported('audio/mpeg')
+      isTypeSupported(getMediaSource(preferManagedMediaSource), 'audio/mpeg')
     ) {
       return '';
     }
@@ -192,7 +192,7 @@ function getCodecCompatibleNameLower(
 const AUDIO_CODEC_REGEXP = /flac|opus|mp4a\.40\.34/i;
 export function getCodecCompatibleName(
   codec: string,
-  preferManagedMediaSource = true,
+  preferManagedMediaSource = false,
 ): string {
   return codec.replace(AUDIO_CODEC_REGEXP, (m) =>
     getCodecCompatibleNameLower(
@@ -297,14 +297,12 @@ export interface TypeSupported {
 export function getM2TSSupportedAudioTypes(
   preferManagedMediaSource: boolean,
 ): TypeSupported {
-  const MediaSource = getMediaSource(preferManagedMediaSource) || {
-    isTypeSupported: () => false,
-  };
+  const MediaSource = getMediaSource(preferManagedMediaSource);
   return {
-    mpeg: MediaSource.isTypeSupported('audio/mpeg'),
-    mp3: MediaSource.isTypeSupported('audio/mp4; codecs="mp3"'),
+    mpeg: isTypeSupported(MediaSource, 'audio/mpeg'),
+    mp3: isTypeSupported(MediaSource, 'audio/mp4; codecs="mp3"'),
     ac3: __USE_M2TS_ADVANCED_CODECS__
-      ? MediaSource.isTypeSupported('audio/mp4; codecs="ac-3"')
+      ? isTypeSupported(MediaSource, 'audio/mp4; codecs="ac-3"')
       : false,
   };
 }
