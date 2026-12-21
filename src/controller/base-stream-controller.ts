@@ -1738,8 +1738,10 @@ export default class BaseStreamController
       if (bufferingItem) {
         const bufferingInterstitial = bufferingItem.event;
         if (bufferingInterstitial) {
-          // Do not stream fragments while buffering Interstitial Events (except for overlap at the start)
+          // A zero limit leaves primary media attached, even if the break reaches the end.
+          // Other interstitials only allow overlap at the start.
           if (
+            bufferingInterstitial.playoutLimit !== 0 &&
             !bufferingInterstitial.appendInPlace &&
             (Math.abs(frag.start - bufferingItem.start) > 1 ||
               bufferingItem.start === 0)
