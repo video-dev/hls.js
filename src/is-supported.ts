@@ -17,11 +17,9 @@ export function isMSESupported(): boolean {
   const sourceBuffer = getSourceBuffer();
   return (
     !sourceBuffer ||
-    Boolean(
-      sourceBuffer.prototype &&
+    (!!sourceBuffer.prototype &&
       typeof sourceBuffer.prototype.appendBuffer === 'function' &&
-      typeof sourceBuffer.prototype.remove === 'function',
-    )
+      typeof sourceBuffer.prototype.remove === 'function')
   );
 }
 
@@ -32,20 +30,19 @@ export function isSupported(): boolean {
 
   const mediaSource = getMediaSource();
   return (
-    typeof mediaSource?.isTypeSupported === 'function' &&
-    (['avc1.42E01E,mp4a.40.2', 'av01.0.01M.08', 'vp09.00.50.08'].some(
+    ['avc1.42E01E,mp4a.40.2', 'av01.0.01M.08', 'vp09.00.50.08'].some(
       (codecsForVideoContainer) =>
         isTypeSupported(
           mediaSource,
           mimeTypeForCodec(codecsForVideoContainer, 'video'),
         ),
     ) ||
-      ['mp4a.40.2', 'fLaC'].some((codecForAudioContainer) =>
-        isTypeSupported(
-          mediaSource,
-          mimeTypeForCodec(codecForAudioContainer, 'audio'),
-        ),
-      ))
+    ['mp4a.40.2', 'fLaC'].some((codecForAudioContainer) =>
+      isTypeSupported(
+        mediaSource,
+        mimeTypeForCodec(codecForAudioContainer, 'audio'),
+      ),
+    )
   );
 }
 

@@ -17,7 +17,7 @@ export function getMediaSource(
 
 export function isManagedMediaSource(source: typeof MediaSource | undefined) {
   return (
-    Boolean(source) &&
+    !!source &&
     typeof self !== 'undefined' &&
     source === (self as any).ManagedMediaSource
   );
@@ -31,7 +31,7 @@ export function isTypeSupported(
     return false;
   }
   try {
-    return Boolean(mediaSource.isTypeSupported(mimeType));
+    return !!mediaSource.isTypeSupported(mimeType);
   } catch (error) {
     return false;
   }
