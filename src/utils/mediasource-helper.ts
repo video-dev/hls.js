@@ -1,7 +1,7 @@
 import type { BaseTrackSet } from '../types/buffer';
 
 export function getMediaSource(
-  preferManagedMediaSource = true,
+  preferManagedMediaSource = false,
 ): typeof MediaSource | undefined {
   if (typeof self === 'undefined') return undefined;
   const mms =
@@ -10,14 +10,31 @@ export function getMediaSource(
   return (
     mms ||
     self.MediaSource ||
-    ((self as any).WebKitMediaSource as typeof MediaSource)
+    ((self as any).WebKitMediaSource as typeof MediaSource) ||
+    undefined
   );
 }
 
 export function isManagedMediaSource(source: typeof MediaSource | undefined) {
   return (
-    typeof self !== 'undefined' && source === (self as any).ManagedMediaSource
+    Boolean(source) &&
+    typeof self !== 'undefined' &&
+    source === (self as any).ManagedMediaSource
   );
+}
+
+export function isTypeSupported(
+  mediaSource: typeof MediaSource | undefined,
+  mimeType: string,
+): boolean {
+  if (typeof mediaSource?.isTypeSupported !== 'function') {
+    return false;
+  }
+  try {
+    return Boolean(mediaSource.isTypeSupported(mimeType));
+  } catch (error) {
+    return false;
+  }
 }
 
 export function isCompatibleTrackChange(
