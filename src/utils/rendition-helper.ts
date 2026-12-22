@@ -46,6 +46,8 @@ export function getStartCodecTier(
   videoPreference: VideoSelectionOption | undefined,
 ): StartParameters {
   const codecSets = Object.keys(codecTiers);
+  // SCORE ranks codec sets when present; otherwise default to stereo start
+  const hasScore = codecSets.some((set) => codecTiers[set].maxScore > 0);
   const channelsPreference = audioPreference?.channels;
   const audioCodecPreference = audioPreference?.audioCodec;
   const videoCodecPreference = videoPreference?.videoCodec;
@@ -137,7 +139,7 @@ export function getStartCodecTier(
             return selected;
           }
         } else if (
-          (!audioCodecPreference || preferStereo) &&
+          (preferStereo || (!audioCodecPreference && !hasScore)) &&
           hasStereo &&
           candidateTier.channels['2'] === 0
         ) {
