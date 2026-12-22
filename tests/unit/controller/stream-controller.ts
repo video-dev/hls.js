@@ -1376,6 +1376,75 @@ http://www.example.com/high.m3u8`;
     });
   });
 
+  describe('synchronizeToLiveEdge', function () {
+    const sandbox = sinon.createSandbox();
+    // Live playlist that stopped updating. Its buffered media ends a few
+    // microseconds past the playlist edge, where playback stalls.
+    const edge = 16.16109705215417;
+    const bufferEnd = 16.161111;
+    const liveSyncPosition = edge - 2;
+    let details: LevelDetails;
+    let media: {
+      buffered: TimeRangesMock;
+      currentTime: number;
+      duration: number;
+      readyState: number;
+    };
+
+    beforeEach(function () {
+      details = M3U8Parser.parseLevelPlaylist(
+        `#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:1
+${[2, 2, 2, 2, 2, 2, 2, 2.16109705215417].map((duration, i) => `#EXTINF:${duration},\n${i}.ts`).join('\n')}`,
+        'http://www.example.com/live.m3u8',
+        0,
+        PlaylistLevelType.MAIN,
+        0,
+        null,
+      );
+      expect(details.live).to.be.true;
+      expect(details.edge).to.equal(edge);
+      media = {
+        buffered: new TimeRangesMock([10.100702, bufferEnd]),
+        currentTime: bufferEnd,
+        duration: bufferEnd,
+        readyState: 2,
+      };
+      streamController['media'] = streamController['mediaBuffer'] =
+        media as any as HTMLMediaElement;
+      streamController['_hasEnoughToStart'] = true;
+      sandbox.stub(hls, 'liveSyncPosition').get(() => liveSyncPosition);
+    });
+
+    afterEach(function () {
+      sandbox.restore();
+    });
+
+    (['edge', 'buffered'] as const).forEach((liveSyncMode) => {
+      it(`does not seek back when stalled just past the live edge (liveSyncMode: ${liveSyncMode})`, function () {
+        streamController['config'].liveSyncMode = liveSyncMode;
+        streamController['synchronizeToLiveEdge'](details);
+        expect(media.currentTime).to.equal(bufferEnd);
+      });
+    });
+
+    it('seeks to liveSyncPosition when the playhead is further past the live edge than maxFragLookUpTolerance', function () {
+      media.currentTime =
+        edge + streamController['config'].maxFragLookUpTolerance + 0.01;
+      streamController['synchronizeToLiveEdge'](details);
+      expect(media.currentTime).to.equal(liveSyncPosition);
+    });
+
+    it('seeks to liveSyncPosition when the playhead is behind the max latency', function () {
+      streamController['config'].liveMaxLatencyDurationCount = 5;
+      media.currentTime = 4;
+      media.readyState = 4;
+      streamController['synchronizeToLiveEdge'](details);
+      expect(media.currentTime).to.equal(liveSyncPosition);
+    });
+  });
+
   describe('getBufferOutput', function () {
     let media: any;
     let mediaBuffer: any;

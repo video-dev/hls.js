@@ -720,9 +720,10 @@ export default class StreamController
     const currentTime = this.playhead;
     const start = levelDetails.fragmentStart;
     const end = levelDetails.edge;
+    // Buffered media can end slightly past the playlist edge, so playback may stall there
     const withinSlidingWindow =
       currentTime >= start - config.maxFragLookUpTolerance &&
-      currentTime <= end;
+      currentTime <= end + config.maxFragLookUpTolerance;
     // Continue if we can seek forward to sync position or if current time is outside of sliding window
     if (
       liveSyncPosition !== null &&
