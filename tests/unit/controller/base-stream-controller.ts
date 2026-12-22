@@ -1301,6 +1301,25 @@ describe('BaseStreamController', function () {
 
       expect(baseStreamController.state).to.equal(State.IDLE);
     });
+
+    it('does not trigger ERROR for an aborted fragment load', function () {
+      const frag = new Fragment(
+        PlaylistLevelType.MAIN,
+        'segment.ts',
+      ) as MediaFragment;
+      frag.sn = 1;
+      baseStreamController.fragCurrent = frag;
+      baseStreamController.state = State.FRAG_LOADING;
+      const errorSpy = sinon.spy();
+      hls.on(Hls.Events.ERROR, errorSpy);
+
+      (baseStreamController as any).handleFragLoadError(
+        abortedLoadError(frag),
+        frag,
+      );
+
+      expect(errorSpy).to.have.not.been.called;
+    });
   });
 
   describe('backtrackFragment and couldBacktrack properties', function () {

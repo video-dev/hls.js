@@ -1254,6 +1254,7 @@ export default class BaseStreamController
       const data = error.data;
       if (data.details === ErrorDetails.INTERNAL_ABORTED) {
         this.handleFragLoadAborted(frag, data.part);
+        return null;
       } else if (data.type === ErrorTypes.KEY_SYSTEM_ERROR && !data.fatal) {
         frag.abortRequests();
         this.resetStartWhenNotLoaded();
