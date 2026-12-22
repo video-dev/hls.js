@@ -902,7 +902,12 @@ class AbrController extends Logger implements AbrComponentAPI {
                   this.log(`Removing unsupported level ${index}`);
                   this.hls.removeLevel(index);
                   if (this.hls.loadLevel === -1) {
-                    this.hls.nextLoadLevel = 0;
+                    // The removed level was the one being loaded, so the stream has no level.
+                    // Clear the cached start selection and codec tiers, which index the old
+                    // level list, and restart loading from the remaining levels.
+                    this.firstSelection = -1;
+                    this.codecTiers = null;
+                    this.hls.nextLoadLevel = this.nextAutoLevel;
                   }
                 }
               } else if (
