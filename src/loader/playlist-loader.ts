@@ -76,6 +76,11 @@ class PlaylistLoader implements NetworkComponentAPI {
     [key: string]: Loader<LoaderContext>;
   } = Object.create(null);
   private variableList: VariableMap | null = null;
+  // Change counters shared by the details of each playlist type (fragments never move between types). I-frame
+  // playlists load in their own player, with its own loader.
+  private readonly fragmentTimings: {
+    [key: string]: { changes: number } | undefined;
+  } = Object.create(null);
   public onManifestLoaded = this.checkAutostartLoad;
 
   constructor(hls: Hls) {
@@ -554,6 +559,9 @@ class PlaylistLoader implements NetworkComponentAPI {
       0,
       this.variableList,
     );
+    levelDetails.fragmentTiming = this.fragmentTimings[levelType] ||= {
+      changes: 0,
+    };
 
     // We have done our first request (Manifest-type) and receive
     // not a master playlist but a chunk-list (track/level)

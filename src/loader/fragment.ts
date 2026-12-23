@@ -243,6 +243,13 @@ export class Fragment extends BaseSegment {
   public gap?: boolean;
   // Deprecated
   public urlId: number = 0;
+  /**
+   * The change counter of the playlists holding the fragment (`LevelDetails.fragmentTiming`), once they hold it.
+   * `setStart` and `setDuration` raise it when they change the fragment. Writing `start`, `duration`, the PTS fields,
+   * `cc` or `initSegment` directly does not, and is not supported on fragments of playlists a player holds.
+   * @internal
+   */
+  public timing?: { changes: number };
 
   constructor(type: PlaylistLevelType, base: Base | string) {
     super(base);
@@ -372,6 +379,9 @@ export class Fragment extends BaseSegment {
   }
 
   setStart(value: number) {
+    if (this.timing && value !== this.start) {
+      this.timing.changes++;
+    }
     this.start = value;
     if (this._ref) {
       this._ref.start = value;
@@ -379,6 +389,9 @@ export class Fragment extends BaseSegment {
   }
 
   setDuration(value: number) {
+    if (this.timing && value !== this.duration) {
+      this.timing.changes++;
+    }
     this.duration = value;
     if (this._ref) {
       this._ref.duration = value;

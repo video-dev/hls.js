@@ -18,10 +18,13 @@ import {
 import {
   addSliding,
   adjustSliding,
+  alignSliding,
   computeReloadInterval,
+  fragmentTimingChanged,
   mapFragmentIntersection,
   mapPartIntersection,
   mergeDetails,
+  updateFragPTSDTS,
 } from '../../../src/utils/level-helper';
 import { logger } from '../../../src/utils/logger';
 import type { MediaFragment } from '../../../src/loader/fragment';
@@ -66,6 +69,12 @@ function createStreamControllerTestHls(): HlsTestable {
   return hls;
 }
 
+// Details of another player: a change counter of their own, as the playlist loader gives the details it loads
+const withCounter = (details: LevelDetails, timing = { changes: 0 }) => {
+  details.fragmentTiming = timing;
+  return details;
+};
+
 const generatePlaylist = (sequenceNumbers, offset = 0, duration = 5) => {
   const playlist = new LevelDetails('');
   playlist.startSN = sequenceNumbers[0];
@@ -102,6 +111,17 @@ describe('LevelHelper Tests', function () {
   let sandbox;
   beforeEach(function () {
     sandbox = sinon.createSandbox();
+    // Parsed details get the change counter of their playlist type, as the playlist loader of one player gives them
+    const timings: Record<string, { changes: number }> = {};
+    const parseLevelPlaylist = M3U8Parser.parseLevelPlaylist;
+    sandbox
+      .stub(M3U8Parser, 'parseLevelPlaylist')
+      .callsFake((...args: Parameters<typeof parseLevelPlaylist>) =>
+        withCounter(
+          parseLevelPlaylist(...args),
+          (timings[args[3]] ||= { changes: 0 }),
+        ),
+      );
   });
 
   afterEach(function () {
@@ -480,6 +500,918 @@ expect: ${JSON.stringify(merged.fragments[i])}`,
         ).to.deep.equal(merged.fragments[i]);
       });
       expect(newPlaylist.playlistParsingError).to.be.null;
+    });
+
+    it('keeps PTS timing when only segments skipped by a delta update have PTS', function () {
+      const playlist = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=36
+#EXT-X-MEDIA-SEQUENCE:0
+#EXTINF:6,
+fileSequence0.ts
+#EXTINF:6,
+fileSequence1.ts
+#EXTINF:6,
+fileSequence2.ts
+#EXTINF:6,
+fileSequence3.ts
+#EXTINF:6,
+fileSequence4.ts
+#EXTINF:6,
+fileSequence5.ts`;
+      const deltaUpdate = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=36
+#EXT-X-MEDIA-SEQUENCE:1
+#EXT-X-SKIP:SKIPPED-SEGMENTS=3
+#EXTINF:6,
+fileSequence4.ts
+#EXTINF:6,
+fileSequence5.ts
+#EXTINF:6,
+fileSequence6.ts`;
+      const details1 = parseLevelPlaylist(playlist);
+      // Segment 1 was loaded: its media runs 0.5s longer than its EXTINF
+      updateFragPTSDTS(
+        details1,
+        details1.fragments[1],
+        6,
+        12.5,
+        6,
+        12.5,
+        false,
+        logger,
+      );
+      expect(details1.PTSKnown).to.be.true;
+      const details2 = parseLevelPlaylist(deltaUpdate);
+      mergeDetails(details1, details2, logger);
+      expect(details2.playlistParsingError).to.be.null;
+      expect(details2.deltaUpdateFailed).to.be.false;
+      expect(details2.PTSKnown).to.be.true;
+      expect(details2.alignedSliding).to.be.true;
+      expect(details2.fragments.map((f) => f.sn)).to.deep.equal([
+        1, 2, 3, 4, 5, 6,
+      ]);
+      expect(details2.fragments[0]).to.equal(details1.fragments[1]);
+      expect(details2.fragments[0].startPTS).to.equal(6);
+      expect(details2.fragments[0].endPTS).to.equal(12.5);
+      expect(details2.fragments.map((f) => f.start)).to.deep.equal([
+        6, 12.5, 18.5, 24.5, 30.5, 36.5,
+      ]);
+      expect(details2.fragments.map((f) => f.duration)).to.deep.equal([
+        6.5, 6, 6, 6, 6, 6,
+      ]);
+    });
+
+    it('does not keep PTSKnown when no segment skipped by a delta update has PTS any more', function () {
+      const oldPlaylist = generatePlaylist([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      // PTS was known from a fragment that has since left the playlist
+      oldPlaylist.PTSKnown = oldPlaylist.alignedSliding = true;
+      const newPlaylist = generatePlaylist([10, 11, 12]);
+      newPlaylist.skippedSegments = 7;
+      newPlaylist.startSN = 3;
+      // @ts-ignore
+      newPlaylist.fragments.unshift(null, null, null, null, null, null, null);
+      mergeDetails(oldPlaylist, newPlaylist, logger);
+      expect(newPlaylist.deltaUpdateFailed).to.equal(false);
+      expect(newPlaylist.PTSKnown).to.be.false;
+      expect(newPlaylist.alignedSliding).to.be.false;
+    });
+
+    it('fills in segments skipped by a delta update without intersecting them again', function () {
+      const oldPlaylist = generatePlaylist([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      const newPlaylist = generatePlaylist([10, 11, 12]);
+      newPlaylist.skippedSegments = 7;
+      newPlaylist.startSN = 3;
+      // @ts-ignore
+      newPlaylist.fragments.unshift(null, null, null, null, null, null, null);
+      const intersectionFn = sinon.spy();
+      expect(
+        mapFragmentIntersection(oldPlaylist, newPlaylist, intersectionFn),
+      ).to.equal(true);
+      for (let i = 0; i < 7; i++) {
+        expect(newPlaylist.fragments[i]).to.equal(oldPlaylist.fragments[i + 2]);
+      }
+      // Only segment 10 is in both playlists without having been skipped
+      expect(intersectionFn).to.have.been.calledOnce;
+      expect(intersectionFn.firstCall.args[0]).to.equal(
+        oldPlaylist.fragments[9],
+      );
+      expect(intersectionFn.firstCall.args[1]).to.equal(
+        newPlaylist.fragments[7],
+      );
+      expect(intersectionFn.firstCall.args[2]).to.equal(7);
+    });
+
+    it('reports skipped segments the previous playlist does not have', function () {
+      const oldPlaylist = generatePlaylist([3, 4, 5, 6, 7, 8, 9, 10]);
+      const newPlaylist = generatePlaylist([10, 11, 12]);
+      newPlaylist.skippedSegments = 7;
+      newPlaylist.startSN = 3;
+      // @ts-ignore
+      newPlaylist.fragments.unshift(null, null, null, null, null, null, null);
+      expect(
+        mapFragmentIntersection(oldPlaylist, newPlaylist, () => {}),
+      ).to.equal(true);
+      const missing = generatePlaylist([10, 11, 12]);
+      missing.skippedSegments = 8;
+      missing.startSN = 2;
+      // @ts-ignore
+      missing.fragments.unshift(null, null, null, null, null, null, null, null);
+      expect(mapFragmentIntersection(oldPlaylist, missing, () => {})).to.equal(
+        false,
+      );
+      expect(missing.fragments[0]).to.equal(null);
+      expect(missing.fragments[1]).to.equal(oldPlaylist.fragments[0]);
+    });
+
+    it('gives segments added by a delta update the init segment of the skipped segments', function () {
+      const oldPlaylist = generatePlaylist([1, 2, 3, 4, 5]);
+      const oldInitSegment = new Fragment(PlaylistLevelType.MAIN, '');
+      oldInitSegment.sn = 'initSegment';
+      oldInitSegment.relurl = 'init.mp4';
+      oldPlaylist.fragments.forEach((frag) => {
+        frag.initSegment = oldInitSegment;
+      });
+      const newPlaylist = generatePlaylist([5, 6, 7]);
+      newPlaylist.skippedSegments = 3;
+      newPlaylist.startSN = 2;
+      // @ts-ignore
+      newPlaylist.fragments.unshift(null, null, null);
+      mergeDetails(oldPlaylist, newPlaylist, logger);
+      expect(newPlaylist.deltaUpdateFailed).to.equal(false);
+      expect(newPlaylist.fragments.map((f) => f.sn)).to.deep.equal([
+        2, 3, 4, 5, 6, 7,
+      ]);
+      newPlaylist.fragments.forEach((frag) => {
+        expect(
+          frag.initSegment,
+          `Fragment sn: ${frag.sn} does not have correct initSegment`,
+        ).to.equal(oldInitSegment);
+      });
+    });
+
+    describe('delta updates against the equivalent full update', function () {
+      // Media playlist with segments msn..last, the first `skipped` replaced by EXT-X-SKIP, a discontinuity before
+      // each sn in `discos`, and LL-HLS parts (2 s each, 3 per segment) on the last `partSegments` segments plus a
+      // part and preload hint of the next one
+      const livePlaylist = (
+        msn: number,
+        skipped: number,
+        last: number,
+        discos: number[],
+        partSegments = 0,
+      ) => {
+        let m3u8 = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=200,PART-HOLD-BACK=6.0
+${partSegments ? '#EXT-X-PART-INF:PART-TARGET=2\n' : ''}#EXT-X-MEDIA-SEQUENCE:${msn}
+#EXT-X-DISCONTINUITY-SEQUENCE:${discos.filter((sn) => sn <= msn).length}
+`;
+        if (skipped) {
+          m3u8 += `#EXT-X-SKIP:SKIPPED-SEGMENTS=${skipped}\n`;
+        }
+        for (let sn = msn + skipped; sn <= last; sn++) {
+          if (discos.includes(sn) && sn > msn) {
+            m3u8 += '#EXT-X-DISCONTINUITY\n';
+          }
+          if (sn > last - partSegments) {
+            for (let p = 0; p < 3; p++) {
+              m3u8 += `#EXT-X-PART:DURATION=2,URI="segment${sn}.${p}.m4s"${p ? '' : ',INDEPENDENT=YES'}\n`;
+            }
+          }
+          m3u8 += `#EXTINF:6,\nsegment${sn}.m4s\n`;
+        }
+        if (partSegments) {
+          m3u8 += `#EXT-X-PART:DURATION=2,URI="segment${last + 1}.0.m4s",INDEPENDENT=YES
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="segment${last + 1}.1.m4s"
+`;
+        }
+        return parseLevelPlaylist(m3u8);
+      };
+      const loadPTS = (details: LevelDetails, sn: number, offset: number) => {
+        const frag = details.fragments[sn - details.startSN];
+        updateFragPTSDTS(
+          details,
+          frag,
+          frag.start + offset,
+          frag.start + offset + 6.25,
+          frag.start + offset,
+          frag.start + offset + 6.25,
+          false,
+          logger,
+        );
+      };
+      const timing = (details: LevelDetails) =>
+        details.fragments
+          .concat(details.fragmentHint ? [details.fragmentHint] : [])
+          .map((f) => [f.sn, f.start, f.duration, f.cc]);
+
+      it('matches a full update with a discontinuity inside the skipped range', function () {
+        const discos = [104, 107];
+        const run = (delta: boolean) => {
+          const details = livePlaylist(100, 0, 112, discos);
+          loadPTS(details, 102, 0.03);
+          loadPTS(details, 105, -0.02);
+          const update = livePlaylist(101, delta ? 9 : 0, 113, discos);
+          mergeDetails(details, update, logger);
+          expect(update.playlistParsingError).to.be.null;
+          return update;
+        };
+        const delta = run(true);
+        const full = run(false);
+        expect(delta.skippedSegments).to.equal(9);
+        expect(delta.deltaUpdateFailed).to.equal(false);
+        expect(timing(delta)).to.deep.equal(timing(full));
+        expect(delta.fragments.map((f) => f.cc)).to.deep.equal([
+          0, 0, 0, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2,
+        ]);
+        expect([delta.startCC, delta.endCC]).to.deep.equal([
+          full.startCC,
+          full.endCC,
+        ]);
+        expect([delta.PTSKnown, delta.alignedSliding]).to.deep.equal([
+          full.PTSKnown,
+          full.alignedSliding,
+        ]);
+      });
+
+      it('matches a full update with LL-HLS parts and a preload hint', function () {
+        const run = (delta: boolean) => {
+          const details = livePlaylist(100, 0, 110, [106], 2);
+          loadPTS(details, 104, 0.02);
+          details.partList!.forEach((part, i) => {
+            part.stats.loaded = 1000 + i;
+          });
+          const update = livePlaylist(101, delta ? 8 : 0, 111, [106], 2);
+          mergeDetails(details, update, logger);
+          expect(update.playlistParsingError).to.be.null;
+          return update;
+        };
+        const delta = run(true);
+        const full = run(false);
+        expect(delta.skippedSegments).to.equal(8);
+        expect(delta.deltaUpdateFailed).to.equal(false);
+        expect(timing(delta)).to.deep.equal(timing(full));
+        const parts = (details: LevelDetails) =>
+          details.partList!.map((p) => [
+            p.fragment.sn,
+            p.index,
+            p.start,
+            p.stats.loaded,
+          ]);
+        expect(parts(delta)).to.deep.equal(parts(full));
+        // parts of segment 110 carried their stats over from the previous playlist
+        expect(
+          delta
+            .partList!.filter((p) => p.fragment.sn === 110)
+            .map((p) => p.stats.loaded),
+        ).to.deep.equal([1003, 1004, 1005]);
+      });
+
+      // Fragment timing and PTS. A full update gives listed segments new fragment objects, which do not carry
+      // `deltaPTS` over, so it is left out.
+      const ptsTiming = (details: LevelDetails) =>
+        details.fragments
+          .concat(details.fragmentHint ? [details.fragmentHint] : [])
+          .map((f) => [
+            f.sn,
+            f.start,
+            f.duration,
+            f.startPTS,
+            f.endPTS,
+            f.maxStartPTS,
+            f.minEndPTS,
+          ]);
+      // Loads a segment with audio and video: they start and end at different times
+      const loadMuxed = (
+        details: LevelDetails,
+        sn: number,
+        frag = details.fragments[sn - details.startSN],
+      ) => {
+        const start = frag.start;
+        updateFragPTSDTS(
+          details,
+          frag,
+          start,
+          start + 6,
+          start,
+          start + 6,
+          false,
+          logger,
+        );
+        updateFragPTSDTS(
+          details,
+          frag,
+          start + 0.02,
+          start + 6.04,
+          start + 0.02,
+          start + 6.04,
+          false,
+          logger,
+        );
+        return frag;
+      };
+
+      it('matches a full update when a muxed segment loaded inside the skipped range is the only one with PTS', function () {
+        const run = (delta: boolean) => {
+          const details = livePlaylist(100, 0, 112, []);
+          const first = livePlaylist(101, 9, 113, []);
+          mergeDetails(details, first, logger);
+          const loaded = loadMuxed(first, 105);
+          expect(loaded.minEndPTS).to.be.below(loaded.endPTS!);
+          const update = livePlaylist(102, delta ? 9 : 0, 114, []);
+          mergeDetails(first, update, logger);
+          return update;
+        };
+        const delta = run(true);
+        const full = run(false);
+        expect(delta.skippedSegments).to.equal(9);
+        expect(ptsTiming(delta)).to.deep.equal(ptsTiming(full));
+        expect([delta.PTSKnown, delta.alignedSliding]).to.deep.equal([
+          true,
+          true,
+        ]);
+      });
+
+      it('matches a full update when the first segment loaded kept its start at 0', function () {
+        const run = (delta: boolean) => {
+          const details = livePlaylist(100, 0, 112, []);
+          const frag = details.fragments[0];
+          updateFragPTSDTS(details, frag, 10, 16.25, 10, 16.25, false, logger);
+          expect(frag.start).to.equal(0);
+          const update = livePlaylist(100, delta ? 9 : 0, 113, []);
+          mergeDetails(details, update, logger);
+          return update;
+        };
+        const delta = run(true);
+        const full = run(false);
+        expect(delta.skippedSegments).to.equal(9);
+        expect(ptsTiming(delta)).to.deep.equal(ptsTiming(full));
+        expect(delta.fragments[0].start).to.equal(10);
+      });
+
+      it('merges a segment listed before EXT-X-SKIP like the segments after it', function () {
+        const run = (skipped: number) => {
+          const details = livePlaylist(100, 0, 112, []);
+          loadPTS(details, 101, 0.03);
+          let m3u8 = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=200
+#EXT-X-MEDIA-SEQUENCE:101
+#EXTINF:6,
+segment101.m4s
+`;
+          if (skipped) {
+            m3u8 += `#EXT-X-SKIP:SKIPPED-SEGMENTS=${skipped}\n`;
+          }
+          for (let sn = 102 + skipped; sn <= 113; sn++) {
+            m3u8 += `#EXTINF:6,\nsegment${sn}.m4s\n`;
+          }
+          const update = parseLevelPlaylist(m3u8);
+          mergeDetails(details, update, logger);
+          return update;
+        };
+        const delta = run(8);
+        const full = run(0);
+        expect(delta.skippedSegments).to.equal(8);
+        expect(delta.deltaUpdateFailed).to.equal(false);
+        expect(delta.fragments[0].startPTS).to.be.a('number');
+        expect(ptsTiming(delta)).to.deep.equal(ptsTiming(full));
+      });
+
+      it('leaves segments skipped after a segment listed before EXT-X-SKIP without the init segment that one lists', function () {
+        const details = livePlaylist(100, 0, 112, []);
+        const update = parseLevelPlaylist(`#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=200
+#EXT-X-MEDIA-SEQUENCE:101
+#EXT-X-MAP:URI="main.mp4"
+#EXTINF:6,
+segment101.m4s
+#EXT-X-SKIP:SKIPPED-SEGMENTS=8
+#EXTINF:6,
+segment110.m4s
+#EXTINF:6,
+segment111.m4s
+#EXTINF:6,
+segment112.m4s
+`);
+        mergeDetails(details, update, logger);
+        expect(update.skippedSegments).to.equal(8);
+        expect(update.deltaUpdateFailed).to.equal(false);
+        // No segment of the previous playlist has an init segment: the skipped ones keep none
+        expect(
+          update.fragments.map((f) => f.initSegment?.relurl ?? null),
+        ).to.deep.equal([
+          'main.mp4',
+          ...Array(8).fill(null),
+          'main.mp4',
+          'main.mp4',
+          'main.mp4',
+        ]);
+      });
+
+      it('positions skipped segments from PTS that reached a fragment through the previous playlist', function () {
+        const details = livePlaylist(100, 0, 112, []);
+        const first = livePlaylist(101, 9, 113, []);
+        mergeDetails(details, first, logger);
+        // A segment loaded from the previous playlist is parsed after the update: its PTS go to the previous
+        // playlist, which shares the fragment with the update that skipped it
+        const loaded = loadMuxed(details, 105);
+        expect(first.fragments[4]).to.equal(loaded);
+        const update = livePlaylist(102, 9, 114, []);
+        mergeDetails(first, update, logger);
+        expect(update.skippedSegments).to.equal(9);
+        expect([update.PTSKnown, update.alignedSliding]).to.deep.equal([
+          true,
+          true,
+        ]);
+        // The timing a merge that intersects every skipped segment gives
+        expect(
+          update.fragments.map((f) => [f.sn, f.start, f.duration]),
+        ).to.deep.equal([
+          [102, 12, 6],
+          [103, 18, 6],
+          [104, 24, 6],
+          [105, 30, 6.039999999999999],
+          [106, 36.04, 6],
+          [107, 42.04, 6],
+          [108, 48.04, 6],
+          [109, 54.04, 6],
+          [110, 60.04, 6],
+          [111, 66.03999999999999, 6],
+          [112, 72.03999999999999, 6],
+          [113, 78.03999999999999, 6],
+          [114, 84.03999999999999, 6],
+        ]);
+      });
+
+      it('positions skipped segments from PTS that reached a fragment through unrelated details', function () {
+        const details = livePlaylist(100, 0, 112, []);
+        const first = livePlaylist(101, 9, 113, []);
+        mergeDetails(details, first, logger);
+        // Details that do not come from the previous playlist get one of its fragments with PTS
+        const other = livePlaylist(100, 0, 112, []);
+        const loaded = loadMuxed(other, 105, details.fragments[5]);
+        expect(first.fragments[4]).to.equal(loaded);
+        expect(other.fragments[5]).to.equal(loaded);
+        const update = livePlaylist(102, 9, 114, []);
+        mergeDetails(first, update, logger);
+        expect(update.skippedSegments).to.equal(9);
+        expect([update.PTSKnown, update.alignedSliding]).to.deep.equal([
+          true,
+          true,
+        ]);
+        // The timing a merge that intersects every skipped segment gives
+        expect(
+          update.fragments.map((f) => [f.sn, f.start, f.duration]),
+        ).to.deep.equal([
+          [102, 12, 6],
+          [103, 18, 6],
+          [104, 24, 6],
+          [105, 30, 6.039999999999999],
+          [106, 36.04, 6],
+          [107, 42.04, 6],
+          [108, 48.04, 6],
+          [109, 54.04, 6],
+          [110, 60.04, 6],
+          [111, 66.03999999999999, 6],
+          [112, 72.03999999999999, 6],
+          [113, 78.03999999999999, 6],
+          [114, 84.03999999999999, 6],
+        ]);
+      });
+
+      it('positions skipped segments from PTS that reached a fragment through details merged into twice', function () {
+        const other = livePlaylist(100, 0, 112, []);
+        const first = livePlaylist(101, 9, 113, []);
+        mergeDetails(other, first, logger);
+        // Merged again from another playlist: the update keeps the first playlist's skipped fragments
+        const details = livePlaylist(100, 0, 112, []);
+        mergeDetails(details, first, logger);
+        // The first playlist is updated again: the next update holds the same skipped fragments
+        const next = livePlaylist(101, 9, 113, []);
+        mergeDetails(other, next, logger);
+        const loaded = loadMuxed(first, 105);
+        expect(next.fragments[4]).to.equal(loaded);
+        const update = livePlaylist(102, 9, 114, []);
+        mergeDetails(next, update, logger);
+        expect(update.skippedSegments).to.equal(9);
+        expect([update.PTSKnown, update.alignedSliding]).to.deep.equal([
+          true,
+          true,
+        ]);
+        // The timing a merge that intersects every skipped segment gives
+        expect(
+          update.fragments.map((f) => [f.sn, f.start, f.duration]),
+        ).to.deep.equal([
+          [102, 12, 6],
+          [103, 18, 6],
+          [104, 24, 6],
+          [105, 30, 6.039999999999999],
+          [106, 36.04, 6],
+          [107, 42.04, 6],
+          [108, 48.04, 6],
+          [109, 54.04, 6],
+          [110, 60.04, 6],
+          [111, 66.03999999999999, 6],
+          [112, 72.03999999999999, 6],
+          [113, 78.03999999999999, 6],
+          [114, 84.03999999999999, 6],
+        ]);
+      });
+
+      it('positions skipped segments from PTS a first merge gave details merged into twice', function () {
+        const details = livePlaylist(100, 0, 112, []);
+        loadMuxed(details, 105);
+        const first = livePlaylist(101, 0, 113, []);
+        mergeDetails(details, first, logger);
+        expect(first.PTSKnown).to.equal(true);
+        // Merged again from a playlist without PTS: segment 105 keeps the PTS the first merge gave it
+        const other = livePlaylist(100, 0, 112, []);
+        mergeDetails(other, first, logger);
+        const update = livePlaylist(102, 9, 114, []);
+        mergeDetails(first, update, logger);
+        expect([update.PTSKnown, update.alignedSliding]).to.deep.equal([
+          true,
+          true,
+        ]);
+        expect(
+          update.fragments.map((f) => [f.sn, f.start, f.duration]),
+        ).to.deep.equal([
+          [102, 12, 6],
+          [103, 18, 6],
+          [104, 24, 6],
+          [105, 30, 6.039999999999999],
+          [106, 36.04, 6],
+          [107, 42.04, 6],
+          [108, 48.04, 6],
+          [109, 54.04, 6],
+          [110, 60.04, 6],
+          [111, 66.03999999999999, 6],
+          [112, 72.03999999999999, 6],
+          [113, 78.03999999999999, 6],
+          [114, 84.03999999999999, 6],
+        ]);
+      });
+
+      it('positions skipped segments from PTS a listed segment got through other details before the merge', function () {
+        const details = livePlaylist(100, 0, 112, []);
+        loadMuxed(details, 105);
+        const first = livePlaylist(101, 0, 113, []);
+        // Segment 113 of the update is buffered against the previous playlist, which does not list it, before the
+        // update is merged
+        const listed = first.fragments[12];
+        const start = listed.start + 0.7;
+        updateFragPTSDTS(
+          details,
+          listed,
+          start,
+          start + 6,
+          start,
+          start + 6,
+          false,
+          logger,
+        );
+        expect(listed.startPTS).to.equal(start);
+        mergeDetails(details, first, logger);
+        const update = livePlaylist(102, 12, 114, []);
+        mergeDetails(first, update, logger);
+        expect(update.skippedSegments).to.equal(12);
+        // The timing a merge that intersects every skipped segment gives: the walk goes back from segment 113
+        expect(
+          update.fragments.map((f) => [f.sn, f.start, f.duration]),
+        ).to.deep.equal([
+          [102, 12, 6],
+          [103, 18, 6],
+          [104, 24, 6],
+          [105, 30, 6.039999999999992],
+          [106, 36.03999999999999, 6],
+          [107, 42.03999999999999, 6],
+          [108, 48.03999999999999, 6],
+          [109, 54.03999999999999, 6],
+          [110, 60.03999999999999, 6],
+          [111, 66.03999999999999, 6],
+          [112, 72.03999999999999, 0.6600000000000108],
+          [113, 72.7, 6],
+          [114, 78.7, 6],
+        ]);
+      });
+
+      it('points skipped segments at the init segment when another level pointed one of them at its own', function () {
+        const withMap = (msn: number, skipped: number, last: number) => {
+          let m3u8 = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=200
+#EXT-X-MEDIA-SEQUENCE:${msn}
+#EXT-X-MAP:URI="main.mp4"
+`;
+          if (skipped) {
+            m3u8 += `#EXT-X-SKIP:SKIPPED-SEGMENTS=${skipped}\n`;
+          }
+          for (let sn = msn + skipped; sn <= last; sn++) {
+            m3u8 += `#EXTINF:6,\nsegment${sn}.m4s\n`;
+          }
+          return parseLevelPlaylist(m3u8);
+        };
+        const details = withMap(100, 0, 112);
+        const first = withMap(101, 9, 113);
+        mergeDetails(details, first, logger);
+        // A segment of this level is buffered against details of another level, whose update points it at that
+        // level's init segment
+        const other = withMap(100, 0, 112);
+        const frag = first.fragments[4];
+        updateFragPTSDTS(
+          other,
+          frag,
+          frag.start,
+          frag.start + 6,
+          frag.start,
+          frag.start + 6,
+          false,
+          logger,
+        );
+        const otherUpdate = withMap(101, 9, 113);
+        mergeDetails(other, otherUpdate, logger);
+        expect(frag.initSegment).to.equal(otherUpdate.fragments[0].initSegment);
+        const update = withMap(102, 9, 114);
+        mergeDetails(first, update, logger);
+        const init = update.fragments[0].initSegment;
+        expect(update.fragments.every((f) => f.initSegment === init)).to.equal(
+          true,
+        );
+      });
+
+      it('keeps what a failed delta update learns from the skipped segments it filled in', function () {
+        const details = livePlaylist(100, 0, 112, []);
+        const loaded = loadMuxed(details, 103);
+        // segments 98 and 99 are not in the previous playlist
+        const update = livePlaylist(98, 10, 114, []);
+        mergeDetails(details, update, logger);
+        expect(update.deltaUpdateFailed).to.equal(true);
+        expect(update.startSN).to.equal(108);
+        expect([update.PTSKnown, update.alignedSliding]).to.deep.equal([
+          true,
+          true,
+        ]);
+        // the loaded segment is the one with PTS: its timing is recomputed from its own PTS
+        expect(loaded.maxStartPTS).to.equal(loaded.startPTS);
+        expect(loaded.minEndPTS).to.equal(loaded.endPTS);
+      });
+
+      it('does not look for PTS in skipped segments once none of them can have it', function () {
+        const details = livePlaylist(100, 0, 112, []);
+        const first = livePlaylist(101, 9, 113, []);
+        mergeDetails(details, first, logger);
+        const reads = first.fragments.slice(1, 9).map((frag) => {
+          const count = { reads: 0 };
+          let value = frag.startPTS;
+          Object.defineProperty(frag, 'startPTS', {
+            configurable: true,
+            get: () => {
+              count.reads++;
+              return value;
+            },
+            set: (pts) => {
+              value = pts;
+            },
+          });
+          return count;
+        });
+        const second = livePlaylist(102, 9, 114, []);
+        mergeDetails(first, second, logger);
+        expect(second.skippedSegments).to.equal(9);
+        expect(second.PTSKnown).to.equal(false);
+        expect(reads).to.deep.equal(reads.map(() => ({ reads: 0 })));
+      });
+
+      // Media playlist with segments msn..last, the first `skipped` replaced by EXT-X-SKIP, an EXT-X-MAP before each
+      // sn in `maps` (with a discontinuity unless it is the first segment), and segments before the first map without one
+      const mapPlaylist = (
+        msn: number,
+        skipped: number,
+        last: number,
+        maps: Record<number, string>,
+      ) => {
+        const discos = Object.keys(maps)
+          .map(Number)
+          .filter((sn) => sn > Math.min(...Object.keys(maps).map(Number)));
+        let m3u8 = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=200
+#EXT-X-MEDIA-SEQUENCE:${msn}
+#EXT-X-DISCONTINUITY-SEQUENCE:${discos.filter((sn) => sn <= msn).length}
+`;
+        if (skipped) {
+          m3u8 += `#EXT-X-SKIP:SKIPPED-SEGMENTS=${skipped}\n`;
+        }
+        // the map in effect for the first listed segment
+        const first = msn + skipped;
+        const inEffect = Object.keys(maps)
+          .map(Number)
+          .filter((sn) => sn < first)
+          .pop();
+        for (let sn = first; sn <= last; sn++) {
+          if (discos.includes(sn) && sn > msn) {
+            m3u8 += '#EXT-X-DISCONTINUITY\n';
+          }
+          const map =
+            maps[sn] ??
+            (sn === first && inEffect !== undefined
+              ? maps[inEffect]
+              : undefined);
+          if (map) {
+            m3u8 += `#EXT-X-MAP:URI="${map}"\n`;
+          }
+          m3u8 += `#EXTINF:6,\nsegment${sn}.m4s\n`;
+        }
+        return parseLevelPlaylist(m3u8);
+      };
+      // Which fragments share one init segment object: the index of the first fragment holding the same object
+      const initSharing = (details: LevelDetails) => {
+        const frags = details.fragments.concat(
+          details.fragmentHint ? [details.fragmentHint] : [],
+        );
+        const inits = frags.map((f) => f.initSegment);
+        return frags.map((f) => {
+          const init = f.initSegment;
+          return init
+            ? [f.sn, init.relurl, inits.indexOf(init)]
+            : [f.sn, null, -1];
+        });
+      };
+      // Loads `first` in full, then applies each update (as [msn, last]) as a delta or as a full playlist
+      const runInitUpdates = (
+        maps: Record<number, string>,
+        first: [number, number],
+        updates: [number, number, number][],
+        delta: boolean,
+      ) => {
+        let details = mapPlaylist(first[0], 0, first[1], maps);
+        return updates.map(([msn, skipped, last]) => {
+          const update = mapPlaylist(msn, delta ? skipped : 0, last, maps);
+          mergeDetails(details, update, logger);
+          expect(update.playlistParsingError).to.be.null;
+          expect(update.deltaUpdateFailed).to.not.equal(true);
+          details = update;
+          return initSharing(update);
+        });
+      };
+
+      it('shares init segments like a full update when a skipped range holds an earlier map with the same URI', function () {
+        // main.mp4, then an ad with its own init segment, then main.mp4 again from a new EXT-X-MAP tag
+        const maps = { 100: 'main.mp4', 104: 'ad.mp4', 107: 'main.mp4' };
+        const updates: [number, number, number][] = [
+          [101, 9, 113],
+          [102, 9, 114],
+          [103, 9, 115],
+        ];
+        const delta = runInitUpdates(maps, [100, 112], updates, true);
+        const full = runInitUpdates(maps, [100, 112], updates, false);
+        delta.forEach((sharing, i) => {
+          expect(sharing, `update ${i}`).to.deep.equal(full[i]);
+        });
+      });
+
+      it('shares init segments like a full update when a map first appears in the skipped range', function () {
+        // segments without a map, then a discontinuity and a map
+        const maps = { 105: 'init.mp4' };
+        const updates: [number, number, number][] = [
+          [101, 8, 112],
+          [102, 8, 113],
+        ];
+        const delta = runInitUpdates(maps, [100, 111], updates, true);
+        const full = runInitUpdates(maps, [100, 111], updates, false);
+        delta.forEach((sharing, i) => {
+          expect(sharing, `update ${i}`).to.deep.equal(full[i]);
+        });
+      });
+
+      it('shares init segments like a full update when the map returns after another one inside the tail', function () {
+        const maps = { 100: 'main.mp4', 108: 'ad.mp4', 111: 'main.mp4' };
+        const updates: [number, number, number][] = [
+          [101, 6, 112],
+          [102, 6, 113],
+          [103, 6, 114],
+          [104, 6, 115],
+        ];
+        const delta = runInitUpdates(maps, [100, 111], updates, true);
+        const full = runInitUpdates(maps, [100, 111], updates, false);
+        delta.forEach((sharing, i) => {
+          expect(sharing, `update ${i}`).to.deep.equal(full[i]);
+        });
+      });
+
+      it('shares init segments like a full update when merges alone keep an earlier map with the same URI listed', function () {
+        // segment 107 gets a new init segment object for main.mp4 while the previous playlist ends with the ad
+        const maps = { 100: 'main.mp4', 104: 'ad.mp4', 107: 'main.mp4' };
+        const updates: [number, number, number][] = [
+          [100, 5, 106],
+          [100, 6, 107],
+          [100, 7, 108],
+        ];
+        const delta = runInitUpdates(maps, [100, 105], updates, true);
+        const full = runInitUpdates(maps, [100, 105], updates, false);
+        delta.forEach((sharing, i) => {
+          expect(sharing, `update ${i}`).to.deep.equal(full[i]);
+        });
+      });
+
+      it('shares init segments like a full update when the fragments hold too many to list', function () {
+        const maps: Record<number, string> = {};
+        for (let sn = 100; sn < 140; sn++) {
+          maps[sn] = `init${sn}.mp4`;
+        }
+        const updates: [number, number, number][] = [
+          [101, 38, 141],
+          [102, 38, 142],
+        ];
+        const delta = runInitUpdates(maps, [100, 140], updates, true);
+        const full = runInitUpdates(maps, [100, 140], updates, false);
+        delta.forEach((sharing, i) => {
+          expect(sharing, `update ${i}`).to.deep.equal(full[i]);
+        });
+      });
+
+      // Counts reads and writes of a fragment's initSegment
+      const watchInit = (frag: MediaFragment) => {
+        const count = { reads: 0, writes: 0 };
+        let value = frag.initSegment;
+        Object.defineProperty(frag, 'initSegment', {
+          configurable: true,
+          get: () => {
+            count.reads++;
+            return value;
+          },
+          set: (init) => {
+            count.writes++;
+            value = init;
+          },
+        });
+        return count;
+      };
+
+      [
+        { name: 'with one map', maps: { 100: 'main.mp4' } },
+        { name: 'without maps', maps: {} },
+      ].forEach(
+        ({ name, maps }: { name: string; maps: Record<number, string> }) => {
+          it(`leaves skipped segments alone once no init segment of theirs can change, ${name}`, function () {
+            const details = mapPlaylist(100, 0, 112, maps);
+            // the first delta update after a full playlist checks every segment once
+            const first = mapPlaylist(101, 9, 113, maps);
+            mergeDetails(details, first, logger);
+            const second = mapPlaylist(102, 9, 114, maps);
+            const watched = first.fragments.slice(1, 9).map(watchInit);
+            mergeDetails(first, second, logger);
+            expect(second.skippedSegments).to.equal(9);
+            expect(watched).to.deep.equal(
+              watched.map(() => ({ reads: 0, writes: 0 })),
+            );
+            const full = mapPlaylist(102, 0, 114, maps);
+            mergeDetails(first, full, logger);
+            expect(initSharing(second)).to.deep.equal(initSharing(full));
+          });
+        },
+      );
+
+      it('lists the init segment of a fragment that PTS alignment puts into a playlist', function () {
+        // two EXT-X-MAP tags with the same URI: two init segment objects
+        const maps = { 100: 'main.mp4', 109: 'main.mp4' };
+        const details = mapPlaylist(100, 0, 112, maps);
+        const first = mapPlaylist(101, 7, 113, maps);
+        mergeDetails(details, first, logger);
+        // segment 108 of the full playlist, loaded across the reload, still holds the first init segment object
+        const loaded = details.fragments[8];
+        expect(loaded.initSegment).to.not.equal(first.fragments[7].initSegment);
+        updateFragPTSDTS(
+          first,
+          loaded,
+          loaded.start,
+          loaded.start + 6,
+          loaded.start,
+          loaded.start + 6,
+          false,
+          logger,
+        );
+        expect(first.fragments[7]).to.equal(loaded);
+        expect(first.fragmentMarks?.inits).to.include(loaded.initSegment);
+        // the next delta update skips segment 108 and points it at the current init segment, as a full update does
+        const second = mapPlaylist(102, 7, 114, maps);
+        mergeDetails(first, second, logger);
+        expect(second.skippedSegments).to.equal(7);
+        expect(initSharing(second).map(([, , first]) => first)).to.deep.equal(
+          second.fragments.map(() => 0),
+        );
+      });
     });
 
     it('merges initSegments', function () {
@@ -1737,6 +2669,928 @@ getMP4MediaFragment.mp4?FragmentNumber=91343852333398821516816632930230891347979
 
       const mergedSequence = getFragmentSequenceNumbers(newPlaylist);
       expect(mergedSequence).to.equal('1-2,2-3,3-4,4-5,5-6');
+    });
+  });
+
+  describe('updateFragPTSDTS', function () {
+    const segmentCount = 40;
+    const buildPlaylist = () => {
+      let m3u8 = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:3
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-MEDIA-SEQUENCE:100
+`;
+      for (let i = 0; i < segmentCount; i++) {
+        if (i === 20) {
+          m3u8 += '#EXT-X-DISCONTINUITY\n';
+        }
+        m3u8 += `#EXTINF:6,\nsegment${i}.ts\n`;
+      }
+      return parseLevelPlaylist(m3u8 + '#EXT-X-ENDLIST');
+    };
+    // Buffers a fragment the way stream controllers do: one update per elementary stream
+    const bufferFragment = (
+      details: LevelDetails,
+      index: number,
+      jitter: number,
+    ) => {
+      const frag = details.fragments[index];
+      const startPTS = frag.start + jitter;
+      updateFragPTSDTS(
+        details,
+        frag,
+        startPTS,
+        startPTS + 6.02 + jitter,
+        startPTS,
+        startPTS + 6.02 + jitter,
+        false,
+        logger,
+      );
+      updateFragPTSDTS(
+        details,
+        frag,
+        startPTS + 0.01,
+        startPTS + 5.98,
+        startPTS + 0.01,
+        startPTS + 5.98,
+        false,
+        logger,
+      );
+    };
+    const timing = (details: LevelDetails) =>
+      details.fragments.map((f) => [f.start, f.duration]);
+
+    it('aligns fragments as a walk over every fragment would, in any buffering order', function () {
+      const details = buildPlaylist();
+      const reference = withCounter(buildPlaylist());
+      // sequential, seek ahead, seek back, across the discontinuity, last and first segment
+      const order = [5, 6, 7, 8, 30, 31, 32, 2, 3, 21, 20, 19, 39, 0, 10, 9];
+      order.forEach((index, step) => {
+        const jitter = ((step * 7) % 5) * 0.013 - 0.02;
+        bufferFragment(details, index, jitter);
+        // the reference's markers never hold, so every reference update walks all fragments
+        fragmentTimingChanged(reference);
+        bufferFragment(reference, index, jitter);
+        expect(timing(details), `after buffering index ${index}`).to.deep.equal(
+          timing(reference),
+        );
+      });
+      expect(details.fragmentMarks?.alignedSN).to.equal(109);
+    });
+
+    it('stops aligning at fragments a previous alignment already positioned', function () {
+      const details = buildPlaylist();
+      bufferFragment(details, 10, 0.03);
+      const first = details.fragments[0];
+      const last = details.fragments[segmentCount - 1];
+      const firstStart = sinon.spy(first, 'setStart');
+      const lastStart = sinon.spy(last, 'setStart');
+      bufferFragment(details, 11, 0.01);
+      bufferFragment(details, 12, -0.01);
+      expect(firstStart).to.not.have.been.called;
+      expect(lastStart).to.have.been.called;
+      // Media timing that matches the last alignment leaves every other fragment as it is
+      const frag = details.fragments[13];
+      const update = () =>
+        updateFragPTSDTS(
+          details,
+          frag,
+          frag.start,
+          frag.start + 6,
+          frag.start,
+          frag.start + 6,
+          false,
+          logger,
+        );
+      update();
+      firstStart.resetHistory();
+      lastStart.resetHistory();
+      update();
+      expect(firstStart).to.not.have.been.called;
+      expect(lastStart).to.not.have.been.called;
+    });
+
+    it('walks every fragment again after an app moves a fragment with setStart or setDuration', function () {
+      ['setStart', 'setDuration'].forEach((setter) => {
+        // `reference` walks every fragment: its counter changes before each walk
+        const [details, reference] = [buildPlaylist(), buildPlaylist()];
+        withCounter(reference);
+        const run = (d: LevelDetails, full: boolean) => {
+          const update = (sn: number, jitter: number) => {
+            if (full) {
+              fragmentTimingChanged(d);
+            }
+            bufferFragment(d, sn, jitter);
+          };
+          update(10, 0.03);
+          update(11, 0.01);
+          const moved = d.fragments[2];
+          if (setter === 'setStart') {
+            moved.setStart(moved.start + 1);
+          } else {
+            moved.setDuration(moved.duration + 1);
+          }
+          const firstStart = sinon.spy(d.fragments[0], 'setStart');
+          update(13, 0);
+          // The walk reaches the first fragment
+          expect(firstStart, setter).to.have.been.called;
+          return d.fragments.map((f) => [f.start, f.duration]);
+        };
+        expect(run(details, false), setter).to.deep.equal(run(reference, true));
+      });
+    });
+
+    // Live playlist updates and buffered fragments, each checked against a reference that walks every fragment.
+    // After a delta update that carries the last alignment over, a walk over every fragment from the fragment it
+    // started from must change nothing.
+    const runLiveUpdates = (o: {
+      muxed: boolean;
+      extinf: number;
+      zeroDuration?: number[];
+      updates: [number, number, number, number[]][];
+    }) => {
+      const livePlaylist = (msn: number, skipped: number, last: number) => {
+        let m3u8 = `#EXTM3U
+#EXT-X-TARGETDURATION:7
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=200
+#EXT-X-MEDIA-SEQUENCE:${msn}
+`;
+        if (skipped) {
+          m3u8 += `#EXT-X-SKIP:SKIPPED-SEGMENTS=${skipped}\n`;
+        }
+        for (let sn = msn + skipped; sn <= last; sn++) {
+          const extinf = o.zeroDuration?.includes(sn) ? 0 : o.extinf;
+          m3u8 += `#EXTINF:${extinf},\nsegment${sn}.ts\n`;
+        }
+        return parseLevelPlaylist(m3u8);
+      };
+      const buffer = (details: LevelDetails, sn: number, jitter: number) => {
+        const frag = details.fragments[sn - details.startSN];
+        const start = frag.start + jitter;
+        // a segment without duration has no media duration either
+        const end = frag.duration ? start + frag.duration + 0.02 : start;
+        updateFragPTSDTS(details, frag, start, end, start, end, false, logger);
+        if (o.muxed) {
+          // the second elementary stream of a muxed segment starts and ends slightly differently
+          updateFragPTSDTS(
+            details,
+            frag,
+            start + 0.011,
+            end - 0.023,
+            start + 0.011,
+            end - 0.023,
+            false,
+            logger,
+          );
+        }
+      };
+      let details: LevelDetails | undefined;
+      let reference: LevelDetails | undefined;
+      const referenceTiming = { changes: 0 };
+      const carried: (number | undefined)[] = [];
+      o.updates.forEach(([msn, skipped, last, buffered], step) => {
+        const next = livePlaylist(msn, skipped, last);
+        const nextReference = withCounter(
+          livePlaylist(msn, skipped, last),
+          referenceTiming,
+        );
+        if (details && reference) {
+          mergeDetails(details, next, logger);
+          fragmentTimingChanged(reference);
+          mergeDetails(reference, nextReference, logger);
+          expect(next.deltaUpdateFailed).to.equal(false);
+          carried.push(next.fragmentMarks?.alignedSN);
+          if (next.fragmentMarks?.alignedSN !== undefined) {
+            // Fragments after alignedEndSN were listed by the update: the alignment did not position them
+            const end =
+              next.fragmentMarks?.alignedEndSN === undefined
+                ? next.fragments.length
+                : next.fragmentMarks?.alignedEndSN - next.startSN + 1;
+            const before = timing(next).slice(0, end);
+            const anchor =
+              next.fragments[next.fragmentMarks?.alignedSN - next.startSN];
+            fragmentTimingChanged(next);
+            alignSliding(next, anchor, 0);
+            expect(
+              timing(next).slice(0, end),
+              `walk after update ${step}`,
+            ).to.deep.equal(before);
+          }
+        }
+        details = next;
+        reference = nextReference;
+        buffered.forEach((sn, i) => {
+          const jitter = ((step + i) % 3) * 0.0111 - 0.0103;
+          buffer(details!, sn, jitter);
+          fragmentTimingChanged(reference!);
+          buffer(reference!, sn, jitter);
+          expect(
+            timing(details!),
+            `after buffering ${sn} of update ${step}`,
+          ).to.deep.equal(timing(reference!));
+        });
+      });
+      return carried;
+    };
+    // [media sequence, skipped segments, last sn] of each update, then the fragments buffered after it
+    const liveUpdates: [number, number, number, number[]][] = [
+      [0, 0, 29, [3, 4, 5]],
+      [1, 25, 30, [6, 7]],
+      [2, 25, 31, [8, 28]],
+      [3, 24, 32, [9]],
+      [4, 25, 33, [10, 11]],
+      // seek back below the last alignment, then ahead of it again
+      [5, 25, 34, [7]],
+      [6, 25, 35, [13]],
+    ];
+
+    it('keeps the last alignment across delta updates that skip the fragment it started from', function () {
+      const carried = runLiveUpdates({
+        muxed: false,
+        extinf: 6,
+        updates: liveUpdates,
+      });
+      // The first two delta updates carry the last alignment over. From the third on, segment 28 has PTS (listed or
+      // skipped), so each update aligns from it as a full merge does.
+      expect(carried).to.deep.equal([5, 7, 28, 28, 28, 28]);
+    });
+
+    it('places segments after a carried alignment exactly, with durations that do not add up exactly in floating point', function () {
+      const carried = runLiveUpdates({
+        muxed: false,
+        extinf: 2.002,
+        updates: liveUpdates,
+      });
+      expect(carried).to.deep.equal([5, 7, 28, 28, 28, 28]);
+    });
+
+    it('keeps the last alignment of muxed segments (two elementary streams each) across delta updates', function () {
+      const carried = runLiveUpdates({
+        muxed: true,
+        extinf: 3.003,
+        updates: liveUpdates,
+      });
+      expect(carried).to.deep.equal([5, 7, 28, 28, 28, 28]);
+    });
+
+    it('walks only the listed segments when a delta update aligns from one of them', function () {
+      const live = (msn: number, skipped: number, last: number) => {
+        let m3u8 = `#EXTM3U
+#EXT-X-TARGETDURATION:7
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=2000
+#EXT-X-MEDIA-SEQUENCE:${msn}
+`;
+        if (skipped) {
+          m3u8 += `#EXT-X-SKIP:SKIPPED-SEGMENTS=${skipped}\n`;
+        }
+        for (let sn = msn + skipped; sn <= last; sn++) {
+          m3u8 += `#EXTINF:2.002,\nsegment${sn}.ts\n`;
+        }
+        return parseLevelPlaylist(m3u8);
+      };
+      const buffer = (details: LevelDetails, sn: number) => {
+        const frag = details.fragments[sn - details.startSN];
+        const start = frag.start + 0.013;
+        updateFragPTSDTS(
+          details,
+          frag,
+          start,
+          start + 2.021,
+          start,
+          start + 2.021,
+          false,
+          logger,
+        );
+      };
+      const details = live(0, 0, 199);
+      const reference = withCounter(live(0, 0, 199));
+      buffer(details, 197);
+      buffer(reference, 197);
+      const next = live(1, 195, 200);
+      const nextReference = withCounter(
+        live(1, 195, 200),
+        reference.fragmentTiming,
+      );
+      const skipped = details.fragments[1];
+      const setStart = sinon.spy(skipped, 'setStart');
+      const setDuration = sinon.spy(skipped, 'setDuration');
+      mergeDetails(details, next, logger);
+      fragmentTimingChanged(reference);
+      mergeDetails(reference, nextReference, logger);
+      expect(next.fragments[0]).to.equal(skipped);
+      expect(setStart).to.not.have.been.called;
+      expect(setDuration).to.not.have.been.called;
+      expect(next.fragmentMarks?.alignedSN).to.equal(197);
+      expect(timing(next)).to.deep.equal(timing(nextReference));
+    });
+
+    it('aligns like a walk over every fragment after a fragment loaded at 0 keeps its start', function () {
+      const live = (msn: number, skipped: number, last: number) => {
+        let m3u8 = `#EXTM3U
+#EXT-X-TARGETDURATION:7
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=200
+#EXT-X-MEDIA-SEQUENCE:${msn}
+`;
+        if (skipped) {
+          m3u8 += `#EXT-X-SKIP:SKIPPED-SEGMENTS=${skipped}\n`;
+        }
+        for (let sn = msn + skipped; sn <= last; sn++) {
+          m3u8 += `#EXTINF:6,\nsegment${sn}.ts\n`;
+        }
+        return parseLevelPlaylist(m3u8);
+      };
+      const load = (details: LevelDetails, frag: MediaFragment, pts: number) =>
+        updateFragPTSDTS(
+          details,
+          frag,
+          pts,
+          pts + 6.01,
+          pts,
+          pts + 6.01,
+          false,
+          logger,
+        );
+      const run = (carry: boolean) => {
+        const details = live(0, 0, 29);
+        load(details, details.fragments[10], 1060);
+        // segment 25 of a delta playlist parsed before it was merged starts at 0, and keeps that start when loaded
+        const unmerged = live(20, 5, 29).fragments[5];
+        expect(unmerged.start).to.equal(0);
+        load(details, unmerged, 1150);
+        expect(details.fragments[25]).to.equal(unmerged);
+        load(details, details.fragments[28], 1168);
+        if (!carry) {
+          fragmentTimingChanged(details);
+        }
+        // segment 28 is listed with PTS, segment 25 is skipped
+        const next = live(1, 26, 30);
+        mergeDetails(details, next, logger);
+        return next;
+      };
+      const next = run(true);
+      expect(next.fragments[24].start).to.equal(1150);
+      expect(timing(next)).to.deep.equal(timing(run(false)));
+    });
+
+    it('carries the last alignment over without positioning listed segments when the previous playlist misses the first one', function () {
+      const live = (msn: number, skipped: number, last: number) => {
+        let m3u8 = `#EXTM3U
+#EXT-X-TARGETDURATION:7
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=200,CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=3
+#EXT-X-PART-INF:PART-TARGET=1
+#EXT-X-MEDIA-SEQUENCE:${msn}
+`;
+        if (skipped) {
+          m3u8 += `#EXT-X-SKIP:SKIPPED-SEGMENTS=${skipped}\n`;
+        }
+        for (let sn = msn + skipped; sn <= last; sn++) {
+          m3u8 += `#EXTINF:6,\nsegment${sn}.ts\n`;
+        }
+        return parseLevelPlaylist(
+          `${m3u8}#EXT-X-PART:DURATION=1,URI="segment${last + 1}.0.ts",INDEPENDENT=YES
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="segment${last + 1}.1.ts"
+`,
+        );
+      };
+      const run = (carry: boolean) => {
+        const details = live(0, 0, 29);
+        // the first part of the fragment hint sets its start PTS: the hint joins the fragments
+        const hint = details.fragmentHint!;
+        hint.startPTS = hint.maxStartPTS = hint.startDTS = hint.start + 0.01;
+        hint.setStart(hint.startPTS);
+        alignSliding(details, hint, 0);
+        expect(details.fragments[30]).to.equal(hint);
+        expect(details.fragmentMarks?.alignedSN).to.equal(30);
+        if (!carry) {
+          fragmentTimingChanged(details);
+        }
+        const next = live(1, 30, 31);
+        mergeDetails(details, next, logger);
+        expect(next.playlistParsingError).to.be.null;
+        expect(next.deltaUpdateFailed).to.equal(false);
+        return next;
+      };
+      const next = run(true);
+      expect([
+        next.fragmentMarks?.alignedSN,
+        next.fragmentMarks?.alignedEndSN,
+      ]).to.deep.equal([30, 30]);
+      // Segment 31 keeps the start the merge gives it, as without the carried alignment
+      expect(timing(next)).to.deep.equal(timing(run(false)));
+      expect(next.fragments[30].start).to.equal(216.01);
+    });
+
+    it('aligns like a walk over every fragment when a carried segment with PTS has no duration', function () {
+      const carried = runLiveUpdates({
+        muxed: false,
+        extinf: 6,
+        zeroDuration: [29],
+        updates: [
+          [0, 0, 29, [3, 4, 5, 27, 29]],
+          // 27 and 29 are carried with PTS; 29 has no duration, so 27 is the fragment merged PTS aligns from
+          [1, 25, 30, [6]],
+          [2, 25, 31, [7, 30]],
+        ],
+      });
+      expect(carried).to.deep.equal([27, 27]);
+    });
+
+    it('aligns like a walk over every fragment when parts set the start of a fragment', function () {
+      const build = () => buildPlaylist();
+      const details = build();
+      const reference = withCounter(build());
+      [5, 6, 30, 4].forEach((index, step) => {
+        [details, reference].forEach((d) => {
+          if (d === reference) {
+            fragmentTimingChanged(d);
+          }
+          // the first part of a fragment sets its start PTS before the whole fragment is parsed
+          const frag = d.fragments[index];
+          const startPTS = frag.start + 0.013 * step;
+          frag.startPTS = frag.maxStartPTS = startPTS;
+          frag.startDTS = startPTS;
+          frag.setStart(startPTS);
+          alignSliding(d, frag, 0);
+        });
+        expect(timing(details), `after part of index ${index}`).to.deep.equal(
+          timing(reference),
+        );
+      });
+    });
+
+    // Live playlist with a discontinuity before each sn in `discos`, the first `skipped` segments replaced by EXT-X-SKIP
+    const deltaPlaylist = (
+      msn: number,
+      skipped: number,
+      last: number,
+      extinf = 6,
+      discos: number[] = [],
+    ) => {
+      let m3u8 = `#EXTM3U
+#EXT-X-TARGETDURATION:7
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=200
+#EXT-X-MEDIA-SEQUENCE:${msn}
+#EXT-X-DISCONTINUITY-SEQUENCE:${discos.filter((sn) => sn <= msn).length}
+`;
+      if (skipped) {
+        m3u8 += `#EXT-X-SKIP:SKIPPED-SEGMENTS=${skipped}\n`;
+      }
+      for (let sn = msn + skipped; sn <= last; sn++) {
+        if (discos.includes(sn) && sn > msn) {
+          m3u8 += '#EXT-X-DISCONTINUITY\n';
+        }
+        m3u8 += `#EXTINF:${extinf},\nsegment${sn}.ts\n`;
+      }
+      return parseLevelPlaylist(m3u8);
+    };
+    const loadAfterStart = (details: LevelDetails, sn: number) => {
+      const frag = details.fragments[sn - details.startSN];
+      const start = frag.start + 0.01;
+      updateFragPTSDTS(
+        details,
+        frag,
+        start,
+        start + 6.02,
+        start,
+        start + 6.02,
+        false,
+        logger,
+      );
+    };
+    // Expected timing in the tests below is what the merge and alignment walks over every fragment give
+    // (hls.js before alignments were bounded).
+
+    it('moves skipped segments with PTS back to their startPTS after sliding moved them', function () {
+      const details = deltaPlaylist(100, 0, 129, 6, [104]);
+      [101, 102, 103].forEach((sn) => loadAfterStart(details, sn));
+      // alignStream on details already aligned (alignDiscontinuities, alignMediaPlaylistByPDT)
+      addSliding(details, 2.5);
+      loadAfterStart(details, 104);
+      const next = deltaPlaylist(101, 5, 130, 6, [104]);
+      mergeDetails(details, next, logger);
+      expect(
+        next.fragments
+          .slice(0, 5)
+          .map((f) => [f.sn, f.start, f.startPTS ?? null, f.duration]),
+      ).to.deep.equal([
+        [101, 6.01, 6.01, 6.029999999999999],
+        [102, 12.04, 12.04, 6.030000000000001],
+        [103, 18.07, 18.07, 8.530000000000001],
+        [104, 26.6, 26.6, 6.020000000000003],
+        [105, 32.620000000000005, null, 6],
+      ]);
+    });
+
+    it('aligns the previous playlist over every fragment after a failed delta update changed fragments they share', function () {
+      const details = deltaPlaylist(0, 0, 29);
+      [20, 21, 22].forEach((sn) => loadAfterStart(details, sn));
+      // 30..44 are not in the previous playlist: the update fails, and the previous playlist stays current
+      const failed = deltaPlaylist(20, 25, 50);
+      mergeDetails(details, failed, logger);
+      expect(failed.deltaUpdateFailed).to.equal(true);
+      loadAfterStart(details, 23);
+      expect(
+        details.fragments.slice(19, 25).map((f) => [f.sn, f.start, f.duration]),
+      ).to.deep.equal([
+        [19, 114.01, 6],
+        [20, 120.01, 6.030000000000001],
+        [21, 126.04, 6.029999999999987],
+        [22, 132.07, 6.030000000000001],
+        [23, 138.1, 6.02000000000001],
+        [24, 144.12, 6],
+      ]);
+    });
+
+    it('aligns over every fragment after PTS reached a fragment it shares through the previous playlist', function () {
+      const loadAt = (details: LevelDetails, sn: number, offset: number) => {
+        const frag = details.fragments[sn - details.startSN];
+        const start = frag.start + offset;
+        updateFragPTSDTS(
+          details,
+          frag,
+          start,
+          start + 6.02,
+          start,
+          start + 6.02,
+          false,
+          logger,
+        );
+      };
+      const details = deltaPlaylist(0, 0, 29);
+      loadAt(details, 5, 0.01);
+      loadAt(details, 6, 0.01);
+      const next = deltaPlaylist(1, 25, 30);
+      mergeDetails(details, next, logger);
+      expect(next.fragmentMarks?.alignedSN).to.equal(6);
+      // An audio segment loaded from the previous playlist goes on to it (levels[id].details) after the update
+      // replaced it as the audio track's details: segment 10 is skipped, so both hold it
+      expect(next.fragments[9]).to.equal(details.fragments[10]);
+      loadAt(details, 10, 0.3);
+      loadAt(next, 8, 0.02);
+      expect(
+        next.fragments.slice(23).map((f) => [f.sn, f.start, f.duration]),
+      ).to.deep.equal([
+        [24, 144.38, 6],
+        [25, 150.38, 6],
+        [26, 156.38, 6],
+        [27, 162.38, 6],
+        [28, 168.38, 6],
+        [29, 174.38, 6],
+        [30, 180.38, 6],
+      ]);
+    });
+
+    it('leaves listed segments where the merge places them after a carried alignment from part of a fragment', function () {
+      const details = deltaPlaylist(0, 0, 29, 2.002);
+      // the first part of segment 5 sets its start PTS; no fragment has an end PTS
+      const frag = details.fragments[5];
+      const startPTS = frag.start + 0.013;
+      frag.startPTS = frag.maxStartPTS = frag.startDTS = startPTS;
+      frag.setStart(startPTS);
+      alignSliding(details, frag, 0);
+      const next = deltaPlaylist(1, 25, 30, 2.002);
+      mergeDetails(details, next, logger);
+      expect([
+        next.fragmentMarks?.alignedSN,
+        next.fragmentMarks?.alignedEndSN,
+      ]).to.deep.equal([5, 25]);
+      // the merge places listed segments from the previous playlist's start of segment 26
+      expect(
+        next.fragments.slice(24).map((f) => [f.sn, f.start]),
+      ).to.deep.equal([
+        [25, 50.06300000000001],
+        [26, 52.06500000000001],
+        [27, 54.067000000000014],
+        [28, 56.06900000000001],
+        [29, 58.07100000000001],
+        [30, 60.07300000000001],
+      ]);
+    });
+
+    it('walks every fragment again after sliding is added', function () {
+      const details = buildPlaylist();
+      bufferFragment(details, 10, 0.03);
+      expect(details.fragmentMarks?.alignedSN).to.equal(110);
+      addSliding(details, 5);
+      const first = details.fragments[0];
+      const firstStart = sinon.spy(first, 'setStart');
+      bufferFragment(details, 11, 0.01);
+      expect(firstStart).to.have.been.called;
+    });
+
+    it('aligns like a walk over every fragment after a fragment of other details was aligned against these', function () {
+      const run = (bounded: boolean) => {
+        const details = buildPlaylist();
+        const other = buildPlaylist();
+        bufferFragment(details, 10, 0.03);
+        bufferFragment(other, 10, 0.03);
+        // A fragment of the other details is buffered against these: it moves in both
+        const moved = other.fragments[25];
+        updateFragPTSDTS(
+          details,
+          moved,
+          moved.start + 0.5,
+          moved.start + 6.5,
+          moved.start + 0.5,
+          moved.start + 6.5,
+          false,
+          logger,
+        );
+        if (!bounded) {
+          fragmentTimingChanged(other);
+        }
+        bufferFragment(other, 11, 0.01);
+        return timing(other);
+      };
+      expect(run(true)).to.deep.equal(run(false));
+    });
+
+    it('aligns like a walk over every fragment when a delta update holds a part-loaded fragment hint twice', function () {
+      const header = (msn: number) => `#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=24,PART-HOLD-BACK=3
+#EXT-X-PART-INF:PART-TARGET=1
+#EXT-X-MEDIA-SEQUENCE:${msn}
+`;
+      const segment = (sn: number) => `#EXTINF:4,\ns${sn}.m4s\n`;
+      const hint = (sn: number) =>
+        `#EXT-X-PART:DURATION=1,URI="s${sn}.0.m4s",INDEPENDENT=YES\n#EXT-X-PRELOAD-HINT:TYPE=PART,URI="s${sn}.1.m4s"\n`;
+      let playlist = header(100);
+      for (let sn = 100; sn <= 105; sn++) {
+        playlist += segment(sn);
+      }
+      const details = parseLevelPlaylist(playlist + hint(106));
+      const frag = details.fragments[5];
+      updateFragPTSDTS(
+        details,
+        frag,
+        20.01,
+        24.02,
+        20.01,
+        24.02,
+        false,
+        logger,
+      );
+      // The first part of the fragment hint is loaded: alignment places the hint in the fragments too
+      const fragmentHint = details.fragmentHint!;
+      fragmentHint.startPTS = fragmentHint.maxStartPTS = 24.03;
+      fragmentHint.startDTS = 24.03;
+      fragmentHint.setStart(24.03);
+      alignSliding(details, fragmentHint, 0);
+      expect(details.fragments[6]).to.equal(fragmentHint);
+      adjustSlidingStart(0.05, details);
+      updateFragPTSDTS(
+        details,
+        frag,
+        20.01,
+        24.02,
+        20.01,
+        24.02,
+        false,
+        logger,
+      );
+      // The update skips 101 to 107: the merge fills two of them with the hint
+      const update = parseLevelPlaylist(
+        header(101) +
+          '#EXT-X-SKIP:SKIPPED-SEGMENTS=7\n' +
+          segment(108) +
+          segment(109) +
+          hint(110),
+      );
+      mergeDetails(details, update, logger);
+      expect(update.fragments[5]).to.equal(update.fragments[6]);
+      // The hint finishes loading
+      updateFragPTSDTS(
+        update,
+        fragmentHint,
+        24.03,
+        28,
+        24.03,
+        28,
+        false,
+        logger,
+      );
+      // The timing a walk over every fragment gives
+      expect(
+        update.fragments.map((f) => [f.sn, f.start, f.duration]),
+      ).to.deep.equal([
+        [101, 4.010000000000002, 4],
+        [102, 8.010000000000002, 4],
+        [103, 12.010000000000002, 4],
+        [104, 16.01, 4],
+        [105, 20.01, 4.02],
+        [106, 24.03, 0],
+        [106, 24.03, 0],
+        [108, 24.03, 4],
+        [109, 28.03, 4],
+      ]);
+    });
+
+    it('aligns like a walk over every fragment when a delta update holds a fragment hint after its own sequence number', function () {
+      const header = (msn: number) => `#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=24,PART-HOLD-BACK=3
+#EXT-X-PART-INF:PART-TARGET=1
+#EXT-X-MEDIA-SEQUENCE:${msn}
+`;
+      const segments = (from: number, to: number) => {
+        let text = '';
+        for (let sn = from; sn <= to; sn++) {
+          text += `#EXTINF:4,\ns${sn}.m4s\n`;
+        }
+        return text;
+      };
+      const hint = (sn: number) =>
+        `#EXT-X-PART:DURATION=1,URI="s${sn}.0.m4s",INDEPENDENT=YES\n#EXT-X-PRELOAD-HINT:TYPE=PART,URI="s${sn}.1.m4s"\n`;
+      const load = (
+        details: LevelDetails,
+        frag: MediaFragment,
+        start: number,
+        end: number,
+      ) =>
+        updateFragPTSDTS(details, frag, start, end, start, end, false, logger);
+      const details = parseLevelPlaylist(
+        header(100) + segments(100, 104) + hint(105),
+      );
+      load(details, details.fragments[4], 16.01, 20.02);
+      // Segment 105 of a later playlist is timed against these details: it goes after their last segment, and the
+      // fragment hint keeps sequence number 105
+      const later = parseLevelPlaylist(
+        header(100) + segments(100, 105) + hint(106),
+      );
+      load(details, later.fragments[5], 20.03, 24.01);
+      expect(details.fragments[5]).to.equal(later.fragments[5]);
+      // The update skips 101 to 106: the merge fills 106 with the hint
+      const update = parseLevelPlaylist(
+        header(101) +
+          '#EXT-X-SKIP:SKIPPED-SEGMENTS=6\n' +
+          segments(107, 108) +
+          hint(109),
+      );
+      mergeDetails(details, update, logger);
+      const fragmentHint = details.fragmentHint!;
+      expect(update.fragments[5]).to.equal(fragmentHint);
+      load(update, update.fragments[6], 28.1, 32.1);
+      // The hint loads (two elementary streams): alignment also places it at 105
+      load(update, fragmentHint, 24.02, 28);
+      load(update, fragmentHint, 24.03, 28.05);
+      // The timing a walk over every fragment gives
+      expect(
+        update.fragments.map((f) => [f.sn, f.start, f.duration]),
+      ).to.deep.equal([
+        [101, 4.010000000000002, 4],
+        [102, 8.010000000000002, 4],
+        [103, 12.010000000000002, 4],
+        [104, 16.01, 8.009999999999998],
+        [105, 24.02, 4.080000000000002],
+        [105, 24.02, 4.080000000000002],
+        [107, 28.1, 4],
+        [108, 32.1, 4],
+      ]);
+    });
+
+    it('aligns like a walk over every fragment when details holding a fragment hint after its own sequence number are merged into again', function () {
+      const header = (msn: number) => `#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=24,PART-HOLD-BACK=3
+#EXT-X-PART-INF:PART-TARGET=1
+#EXT-X-MEDIA-SEQUENCE:${msn}
+`;
+      const segments = (from: number, to: number) => {
+        let text = '';
+        for (let sn = from; sn <= to; sn++) {
+          text += `#EXTINF:4,\ns${sn}.m4s\n`;
+        }
+        return text;
+      };
+      const hint = (sn: number) =>
+        `#EXT-X-PART:DURATION=1,URI="s${sn}.0.m4s",INDEPENDENT=YES\n#EXT-X-PRELOAD-HINT:TYPE=PART,URI="s${sn}.1.m4s"\n`;
+      const load = (
+        details: LevelDetails,
+        frag: MediaFragment,
+        start: number,
+        end: number,
+      ) =>
+        updateFragPTSDTS(details, frag, start, end, start, end, false, logger);
+      const details = parseLevelPlaylist(
+        header(100) + segments(100, 104) + hint(105),
+      );
+      load(details, details.fragments[4], 16.01, 20.02);
+      const later = parseLevelPlaylist(
+        header(100) + segments(100, 105) + hint(106),
+      );
+      load(details, later.fragments[5], 20.03, 24.01);
+      // The update skips 101 to 106: the merge fills 106 with the hint
+      const update = parseLevelPlaylist(
+        header(101) +
+          '#EXT-X-SKIP:SKIPPED-SEGMENTS=6\n' +
+          segments(107, 108) +
+          hint(109),
+      );
+      mergeDetails(details, update, logger);
+      const fragmentHint = details.fragmentHint!;
+      expect(update.fragments[5]).to.equal(fragmentHint);
+      // Merged into again from details without a fragment hint: the hint stays after its own sequence number
+      mergeDetails(
+        parseLevelPlaylist(header(95) + segments(95, 105)),
+        update,
+        logger,
+      );
+      expect(update.fragments[5]).to.equal(fragmentHint);
+      load(update, update.fragments[6], 28.1, 32.1);
+      load(update, fragmentHint, 24.02, 28);
+      load(update, fragmentHint, 24.03, 28.05);
+      // The timing a walk over every fragment gives
+      expect(
+        update.fragments.map((f) => [f.sn, f.start, f.duration]),
+      ).to.deep.equal([
+        [101, 4.010000000000002, 4],
+        [102, 8.010000000000002, 4],
+        [103, 12.010000000000002, 4],
+        [104, 16.01, 8.009999999999998],
+        [105, 24.02, 4.080000000000002],
+        [105, 24.02, 4.080000000000002],
+        [107, 28.1, 4],
+        [108, 32.1, 4],
+      ]);
+    });
+
+    it('positions skipped segments like a full merge after details merged into twice moved off their startPTS', function () {
+      const live = (msn: number, skipped: number, last: number) => {
+        let m3u8 = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=200
+#EXT-X-MEDIA-SEQUENCE:${msn}
+`;
+        if (skipped) {
+          m3u8 += `#EXT-X-SKIP:SKIPPED-SEGMENTS=${skipped}\n`;
+        }
+        for (let sn = msn + skipped; sn <= last; sn++) {
+          m3u8 += `#EXTINF:6,\nl${sn}.m4s\n`;
+        }
+        return parseLevelPlaylist(m3u8);
+      };
+      const load = (
+        details: LevelDetails,
+        frag: MediaFragment,
+        start: number,
+      ) =>
+        updateFragPTSDTS(
+          details,
+          frag,
+          start,
+          start + frag.duration,
+          start,
+          start + frag.duration,
+          false,
+          logger,
+        );
+      const previous = live(100, 0, 112);
+      load(previous, previous.fragments[5], 30.5);
+      const details = live(101, 0, 113);
+      mergeDetails(previous, details, logger);
+      // A timeline offset is applied again, as the playlist controller does: every start moves off its startPTS
+      const offset = (d: LevelDetails) => {
+        d.appliedTimelineOffset = 3;
+        d.fragments.forEach((f) => f.setStart(f.playlistOffset + 3));
+      };
+      fragmentTimingChanged(details);
+      offset(details);
+      // Merged into again from details without PTS
+      const other = live(101, 0, 113);
+      offset(other);
+      mergeDetails(other, details, logger);
+      load(details, details.fragments[12], details.fragments[12].start);
+      const update = live(102, 9, 114);
+      mergeDetails(details, update, logger);
+      // The timing a merge that intersects every skipped segment gives
+      expect(
+        update.fragments.map((f) => [f.sn, f.start, f.duration]),
+      ).to.deep.equal([
+        [102, 12.5, 6],
+        [103, 18.5, 6],
+        [104, 24.5, 6],
+        [105, 30.5, 2.5],
+        [106, 33, 6],
+        [107, 39, 6],
+        [108, 45, 6],
+        [109, 51, 6],
+        [110, 57, 6],
+        [111, 63, 6],
+        [112, 69, 6],
+        [113, 75, 6],
+        [114, 81, 6],
+      ]);
     });
   });
 
