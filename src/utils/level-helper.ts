@@ -15,7 +15,6 @@ type FragmentIntersection = (
   oldFrag: MediaFragment,
   newFrag: MediaFragment,
   newFragIndex: number,
-  newFragments: MediaFragment[],
 ) => void;
 type PartIntersection = (oldPart: Part, newPart: Part) => void;
 
@@ -61,6 +60,8 @@ export function updateFragPTSDTS(
   iframesOnly: boolean | undefined,
   logger: ILogger,
 ): number {
+  // Read before the fragment changes: its own setters count the change
+  const marks = details && marksHolding(details);
   const parsedMediaDuration = endPTS - startPTS;
   if (parsedMediaDuration <= 0) {
     logger.warn('Fragment should have a positive duration', frag);
@@ -108,7 +109,27 @@ export function updateFragPTSDTS(
   frag.minEndPTS = minEndPTS;
   frag.endDTS = endDTS;
 
-  return alignSliding(details, frag, drift);
+  return align(details, frag, drift, marks);
+}
+
+/**
+ * Sets the PTS start of a fragment from its first loaded part, and aligns the fragments of `details` to it.
+ */
+export function updateFragStartPTS(
+  details: LevelDetails | undefined,
+  frag: MediaFragment,
+  startPTS: number,
+  startDTS: number,
+  drift: number,
+) {
+  // Read before the fragment changes: its own setters count the change
+  const marks = details && marksHolding(details);
+  frag.startPTS = frag.maxStartPTS = startPTS;
+  frag.startDTS = startDTS;
+  if (frag.start !== 0) {
+    frag.setStart(startPTS);
+  }
+  align(details, frag, drift, marks);
 }
 
 export function alignSliding(
@@ -116,10 +137,27 @@ export function alignSliding(
   frag: MediaFragment,
   drift: number,
 ): number {
+  return align(details, frag, drift, details && marksHolding(details));
+}
+
+function align(
+  details: LevelDetails | undefined,
+  frag: MediaFragment,
+  drift: number,
+  marks: FragmentMarks | undefined,
+): number {
   const sn = frag.sn;
+  if (!details) {
+    // The details holding the fragment are not known: those sharing its counter no longer have marks that hold
+    if (frag.timing) {
+      frag.timing.changes++;
+    }
+    return 0;
+  }
+  // Other details holding the fragment may have marks: they no longer hold
+  fragmentTimingChanged(details);
   // exit if sn out of range
   if (
-    !details ||
     sn < details.startSN ||
     sn > (details.fragmentHint?.sn || details.endSN)
   ) {
@@ -134,22 +172,123 @@ export function alignSliding(
   // if we don't update frag, we won't be able to propagate PTS info on the playlist
   // resulting in invalid sliding computation
   fragments[fragIdx] = frag;
+  const timing = details.fragmentTiming;
+  // Without marks the walks pass every fragment: they give each the counter of these details
+  const attach = !marks && timing;
+  if (timing) {
+    frag.timing = timing;
+  }
+  const next: FragmentMarks = marks || {
+    at: 0,
+    startOffPTS: true,
+    misplacedSN: details.fragmentMarks?.misplacedSN,
+  };
+  if (marks) {
+    if (marks.inits?.indexOf(frag.initSegment) === -1) {
+      marks.inits.push(frag.initSegment);
+    }
+    if (marks.ptsBoundSN !== undefined && marks.ptsBoundSN < sn) {
+      marks.ptsBoundSN = sn;
+    }
+    if (frag.start !== frag.startPTS) {
+      // The first fragment loaded at 0 keeps its start
+      marks.startOffPTS = true;
+    }
+  }
+  // After a previous alignment, fragments beyond the one it started from (`alignedIdx`) up to the last one it
+  // positioned are already aligned in the same direction. Once a fragment past `alignedIdx` keeps its start,
+  // `updateFromToPTS` would leave every fragment after it unchanged up to `listedFrom`, so the walk stops there.
+  const alignedIdx =
+    marks?.alignedSN !== undefined ? marks.alignedSN - details.startSN : -1;
+  const bounded =
+    alignedIdx >= 0 &&
+    alignedIdx < fragments.length &&
+    !holdsMisplaced(details);
+  const listedFrom =
+    marks?.alignedEndSN === undefined
+      ? Infinity
+      : marks.alignedEndSN - details.startSN + 1;
   // adjust fragment PTS/duration from seqnum-1 to frag 0
   for (i = fragIdx; i > 0; i--) {
-    updateFromToPTS(fragments[i], fragments[i - 1]);
+    const fragTo = fragments[i - 1];
+    if (attach) {
+      fragTo.timing = attach;
+    }
+    const start = fragTo.start;
+    updateFromToPTS(fragments[i], fragTo);
+    if (
+      bounded &&
+      i - 1 <= alignedIdx &&
+      i - 1 < listedFrom &&
+      fragTo.start === start
+    ) {
+      break;
+    }
   }
 
   // adjust fragment PTS/duration from seqnum to last frag
   for (i = fragIdx; i < fragments.length - 1; i++) {
-    updateFromToPTS(fragments[i], fragments[i + 1]);
+    const fragTo = fragments[i + 1];
+    if (attach) {
+      fragTo.timing = attach;
+    }
+    const start = fragTo.start;
+    updateFromToPTS(fragments[i], fragTo);
+    if (
+      bounded &&
+      i + 1 >= alignedIdx &&
+      i + 1 < listedFrom &&
+      fragTo.start === start
+    ) {
+      // Fragments the last alignment did not position are placed from the one before them
+      walkForward(details, listedFrom - 1);
+      break;
+    }
   }
   if (details.fragmentHint) {
+    if (attach) {
+      details.fragmentHint.timing = attach;
+    }
     updateFromToPTS(fragments[fragments.length - 1], details.fragmentHint);
   }
 
+  next.alignedSN = sn;
+  next.alignedEndSN = undefined;
   details.PTSKnown = details.alignedSliding = true;
+  setMarks(details, next);
   return drift;
 }
+
+type FragmentMarks = NonNullable<LevelDetails['fragmentMarks']>;
+
+/**
+ * Records a change to the timing of fragments of `details`. Other details of the same playlist type may hold the same
+ * fragments: the change counter they share makes their marks stop holding too.
+ */
+export function fragmentTimingChanged(details: LevelDetails) {
+  if (details.fragmentTiming) {
+    details.fragmentTiming.changes++;
+  }
+}
+
+// The marks of `details`, unless a fragment changed since they were set. Details without a counter (not loaded by
+// a player) have no marks that hold.
+function marksHolding(details: LevelDetails): FragmentMarks | undefined {
+  const marks = details.fragmentMarks;
+  return marks && marks.at === details.fragmentTiming?.changes
+    ? marks
+    : undefined;
+}
+
+// Marks are set only once every fragment of `details` and its hint have its counter
+function setMarks(details: LevelDetails, marks: FragmentMarks) {
+  marks.at = details.fragmentTiming?.changes ?? NaN;
+  details.fragmentMarks = marks;
+}
+
+// Bounds the list of init segments the marks hold: `alignSliding` searches it on every fragment load, so a playlist
+// with an init segment per segment would make each load scan the whole playlist
+const MAX_HELD_INIT_SEGMENTS = 32;
 
 export function mergeDetails(
   oldDetails: LevelDetails,
@@ -159,10 +298,48 @@ export function mergeDetails(
   if (oldDetails === newDetails) {
     return;
   }
+  // The previous playlist's marks, unless one of its fragments changed since they were set
+  const oldMarks = marksHolding(oldDetails);
+  // Init segments held by the previous playlist's fragments, a superset (undefined when unknown)
+  const heldInits = oldMarks?.inits;
+  // Details merged into or aligned before, or with a listed fragment that has PTS, may already hold fragments with PTS
+  // that this merge does not reach
+  let newMerged = !!newDetails.fragmentMarks;
+  // Listed fragments get the counter of the new details here, skipped ones where they are filled in
+  const timing = newDetails.fragmentTiming;
+  if (!newMerged || timing) {
+    const { fragments, fragmentHint } = newDetails;
+    for (
+      let i = fillsSkippedSegments(newDetails) ? newDetails.skippedSegments : 0;
+      i <= fragments.length;
+      i++
+    ) {
+      const frag = (i < fragments.length ? fragments[i] : fragmentHint) as
+        | MediaFragment
+        | undefined;
+      if (frag) {
+        if (timing) {
+          frag.timing = timing;
+        }
+        if (Number.isFinite(frag.startPTS)) {
+          newMerged = true;
+          if (!timing) {
+            break;
+          }
+        }
+      }
+    }
+  }
+  // Merging changes fragments both playlists hold, also when the delta update fails
+  fragmentTimingChanged(oldDetails);
+  if (newDetails.fragmentTiming !== oldDetails.fragmentTiming) {
+    fragmentTimingChanged(newDetails);
+  }
+  const oldHasInits = !heldInits || heldInits.some((init) => init);
   // Track the last initSegment processed. Initialize it to the last one on the timeline.
   let currentInitSegment: Fragment | null = null;
   const oldFragments = oldDetails.fragments;
-  for (let i = oldFragments.length - 1; i >= 0; i--) {
+  for (let i = oldHasInits ? oldFragments.length - 1 : -1; i >= 0; i--) {
     const oldInit = oldFragments[i].initSegment;
     if (oldInit) {
       currentInitSegment = oldInit;
@@ -177,19 +354,28 @@ export function mergeDetails(
   // check if old/new playlists have fragments in common
   // loop through overlapping SN and update startPTS, cc, and duration if any found
   let PTSFrag: MediaFragment | undefined;
-  mapFragmentIntersection(
+  let intersectedInitSegment = false;
+  let ptsBoundSN = -1;
+  // Skipped segments are filled in without passing them to the intersection callback when EXT-X-SKIP comes first
+  const fillSkipped = fillsSkippedSegments(newDetails);
+  const filledSkipped = mapFragmentIntersection(
     oldDetails,
     newDetails,
-    (oldFrag, newFrag, newFragIndex, newFragments) => {
+    (oldFrag, newFrag, newFragIndex) => {
       if (
         newFrag.cc !== oldFrag.cc &&
         (oldFrag.cc > newFrag.cc || newDetails.skippedSegments)
       ) {
         const ccOffset = oldFrag.cc - newFrag.cc;
-        for (let i = newFragIndex; i < newFragments.length; i++) {
-          newFragments[i].cc += ccOffset;
+        const { fragments, fragmentHint } = newDetails;
+        // The fragment hint follows the fragments
+        for (let i = newFragIndex; i < fragments.length; i++) {
+          fragments[i].cc += ccOffset;
         }
-        newDetails.endCC = newFragments[newFragments.length - 1].cc;
+        if (fragmentHint) {
+          fragmentHint.cc += ccOffset;
+        }
+        newDetails.endCC = (fragmentHint || fragments[fragments.length - 1]).cc;
       }
       if (
         Number.isFinite(oldFrag.startPTS) &&
@@ -207,6 +393,7 @@ export function mergeDetails(
         if (newFrag.duration) {
           PTSFrag = newFrag;
         }
+        ptsBoundSN = newFrag.sn;
 
         // PTS is known when any segment has startPTS and endPTS
         newDetails.PTSKnown = newDetails.alignedSliding = true;
@@ -226,28 +413,211 @@ export function mergeDetails(
       if (oldFrag.initSegment) {
         newFrag.initSegment = oldFrag.initSegment;
         currentInitSegment = oldFrag.initSegment;
+        intersectedInitSegment = true;
       }
     },
   );
 
   const newFragments = newDetails.fragments;
-  const fragmentsToCheck = newDetails.fragmentHint
-    ? newFragments.concat(newDetails.fragmentHint)
-    : newFragments;
-  if (currentInitSegment) {
-    fragmentsToCheck.forEach((frag) => {
-      if (
-        (frag as any) &&
-        (!frag.initSegment ||
-          frag.initSegment.relurl === currentInitSegment?.relurl)
-      ) {
-        frag.initSegment = currentInitSegment;
+  const { skippedSegments } = newDetails;
+  // Only skipped segments can be missing when they are filled in: they come from the previous playlist
+  let deltaUpdateFailed = fillSkipped && !filledSkipped;
+  if (skippedSegments && !fillSkipped) {
+    for (let i = 0; i < newFragments.length; i++) {
+      if (!newFragments[i] as any) {
+        deltaUpdateFailed = true;
+        break;
       }
-    });
+    }
   }
+  // The previous playlist's fragment hint fills the skipped segment after the last of its fragments. When those
+  // already reach the hint's sequence number (alignment places a loaded part of the hint in the fragments), the hint
+  // fills a segment after its own.
+  const { fragmentHint: oldHint, startSN: oldStartSN } = oldDetails;
+  const hintIdx = oldStartSN + oldFragments.length - newDetails.startSN;
+  let misplacedSN =
+    oldHint &&
+    oldStartSN + oldFragments.length > oldHint.sn &&
+    newFragments[hintIdx] === oldHint
+      ? newDetails.startSN + hintIdx
+      : oldDetails.fragmentMarks?.misplacedSN;
+  // Details merged into before keep a misplaced fragment that merge left
+  const newMisplacedSN = newDetails.fragmentMarks?.misplacedSN;
+  if (
+    newMisplacedSN !== undefined &&
+    (misplacedSN === undefined || misplacedSN < newMisplacedSN)
+  ) {
+    misplacedSN = newMisplacedSN;
+  }
+  // The intersection callback positions a fragment with PTS at its startPTS and sets PTSKnown. Filled-in skipped
+  // segments up to the last one that may have PTS get the same here. Their other fields are already merged: they are
+  // the previous playlist's fragments.
+  const skippedToCheck = fillSkipped
+    ? Math.min(
+        skippedSegments,
+        (oldMarks?.ptsBoundSN ?? Infinity) - newDetails.startSN + 1,
+      )
+    : 0;
+  // The previous playlist's last alignment holds for the skipped segments while their timing is as it left it
+  const canCarry =
+    fillSkipped &&
+    !deltaUpdateFailed &&
+    oldMarks?.alignedSN !== undefined &&
+    oldMarks.alignedSN >= newDetails.startSN &&
+    !newMerged &&
+    !holdsMisplaced(oldDetails) &&
+    !(misplacedSN !== undefined && misplacedSN >= newDetails.startSN);
+  // Skipped segments with PTS can then keep the timing the walk from the PTS fragment gives them, unless one does
+  // not have its startPTS as its start (it moves to its startPTS), or program date times or date ranges are mapped
+  // from the durations the intersection callback gives them
+  const keepSkipped =
+    canCarry &&
+    !oldMarks!.startOffPTS &&
+    !(oldDetails.hasProgramDateTime && !newDetails.hasProgramDateTime) &&
+    !Object.keys(newDetails.dateRanges).length &&
+    !(
+      newDetails.canSkipDateRanges && Object.keys(oldDetails.dateRanges).length
+    );
+  // Whether positioning skipped segments with PTS changed the timing the last alignment left
+  let skippedMoved = false;
+  if (skippedToCheck > 0 && keepSkipped) {
+    // Skipped segments with PTS already have the timing the walk from the PTS fragment gives them, and their
+    // start is their startPTS. Only the newest ones, up to the PTS fragment if it is one of them, are positioned.
+    if (PTSFrag) {
+      ptsBoundSN = Math.max(
+        ptsBoundSN,
+        newDetails.startSN + skippedToCheck - 1,
+      );
+    } else {
+      let found = false;
+      for (let i = skippedToCheck; i--; ) {
+        const frag = newFragments[i];
+        if (Number.isFinite(frag.startPTS) && Number.isFinite(frag.endPTS)) {
+          const duration = frag.endPTS! - frag.startPTS!;
+          // The PTS fragment is positioned again by `updateFragPTSDTS`
+          skippedMoved = skippedMoved || (!duration && frag.duration !== 0);
+          frag.setStart(frag.startPTS!);
+          frag.setDuration(duration);
+          if (!found) {
+            found = true;
+            ptsBoundSN = Math.max(ptsBoundSN, frag.sn);
+          }
+          newDetails.PTSKnown = newDetails.alignedSliding = true;
+          if (frag.duration) {
+            PTSFrag = frag;
+            break;
+          }
+        }
+      }
+    }
+  } else if (skippedToCheck > 0) {
+    let skippedPTSFrag: MediaFragment | undefined;
+    let skippedPTSSN = -1;
+    for (let i = 0; i < skippedToCheck; i++) {
+      const frag = newFragments[i] as MediaFragment | undefined;
+      if (
+        frag &&
+        Number.isFinite(frag.startPTS) &&
+        Number.isFinite(frag.endPTS)
+      ) {
+        const duration = frag.endPTS! - frag.startPTS!;
+        skippedMoved =
+          skippedMoved ||
+          frag.start !== frag.startPTS ||
+          frag.duration !== duration;
+        frag.setStart(frag.startPTS!);
+        frag.setDuration(duration);
+        if (frag.duration) {
+          skippedPTSFrag = frag;
+        }
+        skippedPTSSN = frag.sn;
+        newDetails.PTSKnown = newDetails.alignedSliding = true;
+      }
+    }
+    // The callback reaches skipped segments before the others
+    PTSFrag = PTSFrag || skippedPTSFrag;
+    ptsBoundSN = Math.max(ptsBoundSN, skippedPTSSN);
+  }
+  // The alignment holds up to the last skipped segment, or the last segment it positioned in the previous playlist
+  const lastSkippedSN = newDetails.startSN + skippedSegments - 1;
+  const alignedSN =
+    canCarry && !skippedMoved
+      ? Math.min(oldMarks!.alignedSN!, lastSkippedSN)
+      : undefined;
+  const marks: FragmentMarks = {
+    at: 0,
+    ptsBoundSN: newMerged ? undefined : ptsBoundSN,
+    alignedSN,
+    alignedEndSN:
+      alignedSN === undefined
+        ? undefined
+        : Math.min(oldMarks!.alignedEndSN ?? Infinity, lastSkippedSN),
+    // Skipped segments with PTS are at their startPTS now, and the others are listed and positioned by the
+    // intersection callback, unless the details were merged into before
+    startOffPTS: newMerged,
+    misplacedSN,
+  };
+  setMarks(newDetails, marks);
+  if (fillSkipped && !intersectedInitSegment && oldHasInits) {
+    // Skipped segments filled from the previous playlist are intersecting segments too:
+    // the last one with an init segment sets the current one
+    for (let i = Math.min(skippedSegments, newFragments.length); i--; ) {
+      const init = (newFragments[i] as MediaFragment | undefined)?.initSegment;
+      if (init) {
+        currentInitSegment = init;
+        break;
+      }
+    }
+  }
+  const newHint = newDetails.fragmentHint;
+  // Point segments with no init segment, or one with the same URI, at the current one. Skipped segments are only
+  // checked when one of them may change: when one holds no init segment or another one with the same URI.
+  const current = currentInitSegment as Fragment | null;
+  const checkSkipped =
+    !heldInits ||
+    (current !== null &&
+      heldInits.some(
+        (init) => init !== current && (!init || init.relurl === current.relurl),
+      ));
+  const firstToCheck =
+    fillSkipped && !deltaUpdateFailed && !checkSkipped ? skippedSegments : 0;
+  let inits: (Fragment | null)[] | undefined = firstToCheck
+    ? heldInits!.slice()
+    : [];
+  let lastInit: Fragment | null | undefined;
+  // The fragment hint follows the fragments
+  for (let i = firstToCheck; i <= newFragments.length; i++) {
+    const frag = (i < newFragments.length ? newFragments[i] : newHint) as
+      | MediaFragment
+      | undefined;
+    if (!frag) {
+      continue;
+    }
+    if (
+      current &&
+      (!frag.initSegment || frag.initSegment.relurl === current.relurl)
+    ) {
+      frag.initSegment = current;
+    }
+    const init = frag.initSegment;
+    if (inits && init !== lastInit) {
+      lastInit = init;
+      if (inits.indexOf(init) === -1) {
+        if (inits.length < MAX_HELD_INIT_SEGMENTS) {
+          inits.push(init);
+        } else {
+          // A long list is dropped: the next merge checks every segment and lists them again
+          inits = undefined;
+        }
+      }
+    }
+  }
+  marks.inits = inits;
+  const fragmentsToCheck = () =>
+    newHint ? newFragments.concat(newHint) : newFragments;
 
   if (newDetails.skippedSegments) {
-    newDetails.deltaUpdateFailed = newFragments.some((frag) => !frag as any);
+    newDetails.deltaUpdateFailed = deltaUpdateFailed;
     if (newDetails.deltaUpdateFailed) {
       logger.warn(
         '[level-helper] Previous playlist missing segments skipped in delta playlist',
@@ -264,21 +634,23 @@ export function mergeDetails(
           logger,
         );
       }
-      const programDateTimes = oldDetails.fragments.filter(
-        (frag) => frag.rawProgramDateTime,
-      );
-      if (oldDetails.hasProgramDateTime && !newDetails.hasProgramDateTime) {
-        for (let i = 1; i < fragmentsToCheck.length; i++) {
-          if (fragmentsToCheck[i].programDateTime === null) {
-            assignProgramDateTime(
-              fragmentsToCheck[i],
-              fragmentsToCheck[i - 1],
-              programDateTimes,
-            );
+      const assignDateTimes =
+        oldDetails.hasProgramDateTime && !newDetails.hasProgramDateTime;
+      // Program date times are only needed to fill in dates or to map date ranges
+      if (assignDateTimes || Object.keys(newDetails.dateRanges).length) {
+        const programDateTimes = oldDetails.fragments.filter(
+          (frag) => frag.rawProgramDateTime,
+        );
+        if (assignDateTimes) {
+          const frags = fragmentsToCheck();
+          for (let i = 1; i < frags.length; i++) {
+            if (frags[i].programDateTime === null) {
+              assignProgramDateTime(frags[i], frags[i - 1], programDateTimes);
+            }
           }
         }
+        mapDateRanges(programDateTimes, newDetails);
       }
-      mapDateRanges(programDateTimes, newDetails);
     }
     newDetails.endCC = newFragments[newFragments.length - 1].cc;
   } else if (
@@ -286,7 +658,7 @@ export function mergeDetails(
     newFragments[0].cc < oldDetails.endCC
   ) {
     const ccOffset = oldDetails.endCC - newFragments[0].cc;
-    fragmentsToCheck.forEach((frag) => {
+    fragmentsToCheck().forEach((frag) => {
       frag.cc += ccOffset;
     });
     newDetails.endCC += ccOffset;
@@ -315,6 +687,7 @@ export function mergeDetails(
   if (PTSFrag) {
     const iframesOnly =
       newDetails.iframesOnly && PTSFrag.type === PlaylistLevelType.MAIN;
+    // The walk from the PTS fragment stops where the last alignment still holds
     updateFragPTSDTS(
       newDetails,
       PTSFrag,
@@ -329,7 +702,12 @@ export function mergeDetails(
     // ensure that delta is within oldFragments range
     // also adjust sliding in case delta is 0 (we could have old=[50-60] and new=old=[50-61])
     // in that case we also need to adjust start offset of all fragments
-    adjustSliding(oldDetails, newDetails);
+    if (adjustSliding(oldDetails, newDetails)) {
+      // Listed segments with PTS but no duration may have moved off their startPTS
+      marks.startOffPTS = true;
+    }
+    // Only listed segments moved, which a carried alignment did not position
+    setMarks(newDetails, marks);
   }
 
   if (newFragments.length) {
@@ -355,6 +733,16 @@ export function mergeDetails(
   if (newDetails.requestScheduled === -1) {
     newDetails.requestScheduled = oldDetails.requestScheduled;
   }
+}
+
+// Whether `mapFragmentIntersection` fills in skipped segments without passing them to the intersection callback:
+// when the playlist conforms by listing EXT-X-SKIP once and before every segment
+function fillsSkippedSegments(newDetails: LevelDetails): boolean {
+  return (
+    !!newDetails.skippedSegments &&
+    !newDetails.fragments[0] &&
+    !newDetails.playlistParsingError
+  );
 }
 
 function mergeDateRanges(
@@ -398,6 +786,20 @@ function mergeDateRanges(
   return dateRanges;
 }
 
+// Whether `details` may hold a fragment after its own sequence number
+function holdsMisplaced(details: LevelDetails): boolean {
+  const misplacedSN = details.fragmentMarks?.misplacedSN;
+  return misplacedSN !== undefined && misplacedSN >= details.startSN;
+}
+
+// Positions every fragment after `fromIndex` from the one before it
+function walkForward(details: LevelDetails, fromIndex: number) {
+  const { fragments } = details;
+  for (let i = fromIndex; i < fragments.length - 1; i++) {
+    updateFromToPTS(fragments[i], fragments[i + 1]);
+  }
+}
+
 export function mapPartIntersection(
   oldParts: Part[] | null,
   newParts: Part[] | null,
@@ -422,11 +824,16 @@ export function mapPartIntersection(
   }
 }
 
+/**
+ * Calls `intersectionFn` with each fragment of `oldDetails` and the fragment of `newDetails` with the same sequence
+ * number (the fragment hint follows the fragments), filling in segments skipped by a delta update with the previous
+ * playlist's fragments. Returns false when a delta update skipped segments the previous playlist does not have.
+ */
 export function mapFragmentIntersection(
   oldDetails: LevelDetails,
   newDetails: LevelDetails,
   intersectionFn: FragmentIntersection,
-) {
+): boolean {
   const skippedSegments = newDetails.skippedSegments;
   const start =
     Math.max(oldDetails.startSN, newDetails.startSN) - newDetails.startSN;
@@ -437,22 +844,51 @@ export function mapFragmentIntersection(
       : Math.min(oldDetails.endSN, newDetails.endSN)) -
     newDetails.startSN;
   const delta = newDetails.startSN - oldDetails.startSN;
-  const newFrags = newDetails.fragmentHint
-    ? newDetails.fragments.concat(newDetails.fragmentHint)
-    : newDetails.fragments;
-  const oldFrags = oldDetails.fragmentHint?.duration
-    ? oldDetails.fragments.concat(oldDetails.fragmentHint)
-    : oldDetails.fragments;
+  const { fragments: newFrags, fragmentHint: newHint } = newDetails;
+  const { fragments: oldFrags, fragmentHint: oldHint } = oldDetails;
+  // The fragment hint follows the fragments (in the previous playlist, once it has a duration)
+  const oldHintIdx = oldHint?.duration ? oldFrags.length : -1;
+  const oldAt = (j: number) =>
+    j === oldHintIdx ? oldHint : (oldFrags[j] as MediaFragment | undefined);
+  const newAt = (j: number) =>
+    j === newFrags.length
+      ? newHint
+      : (newFrags[j] as MediaFragment | undefined);
 
-  for (let i = start; i <= end; i++) {
-    const oldFrag = oldFrags[delta + i];
-    let newFrag = newFrags[i];
-    if (skippedSegments && (!newFrag as any) && (oldFrag as any)) {
-      // Fill in skipped segments in delta playlist
-      newFrag = newDetails.fragments[i] = oldFrag;
+  let i = start;
+  let filledSkipped = true;
+  if (fillsSkippedSegments(newDetails)) {
+    // Fill in skipped segments in delta playlist with the previous playlist's fragments.
+    // These are the same objects, already merged when the previous playlist loaded, so they are not
+    // passed to `intersectionFn`.
+    const filledEnd = Math.min(skippedSegments - 1, end);
+    filledSkipped = start === 0 && filledEnd === skippedSegments - 1;
+    for (; i <= filledEnd; i++) {
+      const oldFrag = oldAt(delta + i);
+      if (!newFrags[i] as any) {
+        if (oldFrag) {
+          newFrags[i] = oldFrag;
+          if (newDetails.fragmentTiming) {
+            oldFrag.timing = newDetails.fragmentTiming;
+          }
+        } else {
+          filledSkipped = false;
+        }
+      }
     }
-    if ((oldFrag as any) && (newFrag as any)) {
-      intersectionFn(oldFrag, newFrag, i, newFrags);
+  }
+  for (; i <= end; i++) {
+    const oldFrag = oldAt(delta + i);
+    let newFrag = newAt(i);
+    if (skippedSegments && !newFrag && oldFrag) {
+      // Fill in skipped segments in delta playlist
+      newFrag = newFrags[i] = oldFrag;
+      if (newDetails.fragmentTiming) {
+        oldFrag.timing = newDetails.fragmentTiming;
+      }
+    }
+    if (oldFrag && newFrag) {
+      intersectionFn(oldFrag, newFrag, i);
       const uriBefore = oldFrag.relurl;
       const uriAfter = newFrag.relurl;
       if (uriBefore && notEqualAfterStrippingQueries(uriBefore, uriAfter)) {
@@ -463,7 +899,7 @@ export function mapFragmentIntersection(
           oldFrag,
           newFrag,
         );
-        return;
+        return filledSkipped;
       } else if (oldFrag.cc !== newFrag.cc) {
         newDetails.playlistParsingError = getSequenceError(
           `discontinuity sequence mismatch (${oldFrag.cc}!=${newFrag.cc})`,
@@ -472,10 +908,11 @@ export function mapFragmentIntersection(
           oldFrag,
           newFrag,
         );
-        return;
+        return filledSkipped;
       }
     }
   }
+  return filledSkipped;
 }
 
 function getSequenceError(
@@ -563,6 +1000,7 @@ export function addSliding(
   fromIndex: number = 0,
 ) {
   if (sliding) {
+    // Fragments with a counter count the change
     const fragments = details.fragments;
     for (let i = fromIndex; i < fragments.length; i++) {
       fragments[i].addStart(sliding);
