@@ -259,10 +259,21 @@ function getKeyIdFromPlayReadyKey(
   return null;
 }
 
+/**
+ * Build the implicit IV from the media sequence number
+ *
+ * Big-endian, left-padded with zeros (RFC 8216, section 5.2). Bit shifts
+ * would truncate the sequence number to 32 bits, so each byte is taken
+ * arithmetically instead. The IV is exact up to Number.MAX_SAFE_INTEGER
+ * (2^53 - 1), not the full 2^64 - 1 range RFC 8216 allows, because the
+ * sequence number is a JS number.
+ */
 function createInitializationVector(segmentNumber: number) {
   const uint8View = new Uint8Array(16);
-  for (let i = 12; i < 16; i++) {
-    uint8View[i] = (segmentNumber >> (8 * (15 - i))) & 0xff;
+  let remaining = segmentNumber;
+  for (let i = 15; i >= 0 && remaining > 0; i--) {
+    uint8View[i] = remaining % 256;
+    remaining = Math.floor(remaining / 256);
   }
   return uint8View;
 }
