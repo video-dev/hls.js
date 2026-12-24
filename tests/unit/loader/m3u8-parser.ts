@@ -779,6 +779,36 @@ oceans_aes-audio=65000-video=236000-3.ts
     );
   });
 
+  it('parse AES encrypted URLs, with implicit IV and a media sequence of 2^32 or more', function () {
+    const level = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-MEDIA-SEQUENCE:4294967297
+#EXT-X-TARGETDURATION:10
+#EXT-X-KEY:METHOD=AES-128,URI="oceans.key"
+#EXTINF:10,
+segment-1.ts
+#EXTINF:10,
+segment-2.ts
+#EXT-X-ENDLIST`;
+    const result = M3U8Parser.parseLevelPlaylist(
+      level,
+      'http://foo.com/adaptive/oceans_aes/oceans_aes.m3u8',
+      0,
+      PlaylistLevelType.MAIN,
+      0,
+      null,
+    );
+    expect(result.playlistParsingError).to.be.null;
+    expect(result.startSN).to.equal(2 ** 32 + 1);
+    expect(result.fragments).to.have.lengthOf(2);
+    expect(Array.from(result.fragments[0].decryptdata?.iv ?? [])).to.deep.equal(
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1],
+    );
+    expect(Array.from(result.fragments[1].decryptdata?.iv ?? [])).to.deep.equal(
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2],
+    );
+  });
+
   it('parse AES-256 and AES-256-CTR encrypted URLs, with explicit IV', function () {
     const level = `#EXTM3U
 #EXT-X-VERSION:1
