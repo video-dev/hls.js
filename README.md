@@ -472,7 +472,7 @@ const getAppendedOffset = (eventName, { frag }) => {
 hls.on(Hls.Events.BUFFER_APPENDED, getAppendedOffset);
 // and account for this offset, for example like this:
 const video = document.querySelector('video');
-video.addEventListener('timeupdate', () => setTime(Math.max(0, video.currentTime - tOffset))
+video.addEventListener('timeupdate', () => setTime(Math.max(0, video.currentTime - tOffset)));
 const seek = (t) => video.currentTime = t + tOffset;
 const getDuration = () => video.duration - tOffset;
 ```
