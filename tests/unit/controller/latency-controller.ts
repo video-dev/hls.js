@@ -324,5 +324,122 @@ describe('LatencyController', function () {
       latencyController['onManifestLoading']();
       expect(latencyController.latency).to.equal(0);
     });
+
+    describe('and playback is far behind the live edge', function () {
+      // With a target latency of 6 and a target duration of 5, playback is far
+      // behind when latency is 17 or more: currentTime 83 or less for edge 100
+      beforeEach(function () {
+        mockTimeRanges = [[0, 100]];
+        levelDetails.holdBack = 6;
+        levelDetails.edge = 100;
+      });
+
+      it('keeps the playbackRate set by the user', function () {
+        [2, 0.5, 0, 1.5].forEach((rate, i) => {
+          media.playbackRate = rate;
+          media.currentTime = 20 + i;
+          expect(media.playbackRate).to.equal(rate, 'on timeupdate');
+          levelDetails.edge = 101 + i;
+          expect(media.playbackRate).to.equal(rate, 'on level update');
+        });
+      });
+
+      it('resets the catch-up rate once', function () {
+        media.currentTime = 90;
+        const catchUpRate = media.playbackRate;
+        expect(catchUpRate).to.be.above(1);
+        media.currentTime = 50;
+        expect(media.playbackRate).to.equal(1);
+        media.playbackRate = catchUpRate;
+        media.currentTime = 51;
+        expect(media.playbackRate).to.equal(catchUpRate);
+      });
+
+      it('keeps a playbackRate set by the user before the first timeupdate out of the live range', function () {
+        media.currentTime = 90;
+        expect(media.playbackRate).to.be.above(1);
+        media.playbackRate = 0.5;
+        media.currentTime = 50;
+        expect(media.playbackRate).to.equal(0.5);
+      });
+
+      it('adjusts playbackRate again when seeking back and forth', function () {
+        media.playbackRate = 0.5;
+        media.currentTime = 50;
+        expect(media.playbackRate).to.equal(0.5);
+        media.currentTime = 90;
+        const catchUpRate = media.playbackRate;
+        expect(catchUpRate).to.be.above(1);
+        media.currentTime = 50;
+        expect(media.playbackRate).to.equal(1);
+        media.currentTime = 90;
+        expect(media.playbackRate).to.equal(catchUpRate);
+        // Reaching the target latency ends catch-up
+        media.currentTime = 94;
+        expect(media.playbackRate).to.equal(1);
+        media.playbackRate = catchUpRate;
+        media.currentTime = 50;
+        expect(media.playbackRate).to.equal(catchUpRate);
+      });
+
+      it('resets only the catch-up rate when the live edge moves away from paused media', function () {
+        media.currentTime = 90;
+        expect(media.playbackRate).to.be.above(1);
+        levelDetails.edge = 120;
+        expect(media.playbackRate).to.equal(1);
+        media.playbackRate = 0.5;
+        levelDetails.edge = 125;
+        expect(media.playbackRate).to.equal(0.5);
+      });
+
+      it('resets the catch-up rate when media is attached again after a transfer', function () {
+        const video = Object.assign(media, {
+          addEventListener: sinon.spy(),
+          removeEventListener: sinon.spy(),
+        }) as unknown as HTMLMediaElement;
+        media.currentTime = 90;
+        const catchUpRate = media.playbackRate;
+        expect(catchUpRate).to.be.above(1);
+        hls.trigger(Events.MEDIA_DETACHING, {
+          transferMedia: { media: video, mediaSource: null, tracks: {} },
+        });
+        media.currentTime = 50;
+        expect(media.playbackRate).to.equal(catchUpRate, 'while detached');
+        latencyController['onMediaAttached'](Events.MEDIA_ATTACHED, {
+          media: video,
+        });
+        media.currentTime = 51;
+        expect(media.playbackRate).to.equal(1);
+        media.playbackRate = catchUpRate;
+        media.currentTime = 52;
+        expect(media.playbackRate).to.equal(catchUpRate);
+      });
+
+      it('resets the catch-up rate after catch-up was turned off and on', function () {
+        media.currentTime = 90;
+        const catchUpRate = media.playbackRate;
+        expect(catchUpRate).to.be.above(1);
+        hls.config.maxLiveSyncPlaybackRate = 1;
+        media.currentTime = 50;
+        expect(media.playbackRate).to.equal(catchUpRate, 'while turned off');
+        hls.config.maxLiveSyncPlaybackRate = 2;
+        media.currentTime = 51;
+        expect(media.playbackRate).to.equal(1);
+        media.playbackRate = catchUpRate;
+        media.currentTime = 52;
+        expect(media.playbackRate).to.equal(catchUpRate);
+      });
+
+      it('keeps the playbackRate set by the user while an interstitial plays', function () {
+        sinon
+          .stub(hls, 'interstitialsManager')
+          .get(() => ({ playingItem: { event: {} } }));
+        media.currentTime = 90;
+        expect(media.playbackRate).to.equal(1, 'no catch-up');
+        media.playbackRate = 0.5;
+        media.currentTime = 50;
+        expect(media.playbackRate).to.equal(0.5);
+      });
+    });
   });
 });

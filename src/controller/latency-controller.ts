@@ -16,6 +16,7 @@ export default class LatencyController implements ComponentAPI {
   private media: HTMLMediaElement | null = null;
   private currentTime: number = 0;
   private stallCount: number = 0;
+  private catchUpRate: number = 1;
   private _latency: number | null = null;
   private _targetLatencyUpdated = false;
 
@@ -279,6 +280,8 @@ export default class LatencyController implements ComponentAPI {
       interstitialsEnabled(config) &&
       !!this.hls.interstitialsManager?.playingItem?.event;
 
+    const lastCatchUpRate = this.catchUpRate;
+    this.catchUpRate = 1;
     if (
       inLiveRange &&
       distanceFromTarget > 0.05 &&
@@ -293,7 +296,13 @@ export default class LatencyController implements ComponentAPI {
         ) / 20;
       const playbackRate = Math.min(max, Math.max(1, rate));
       this.changeMediaPlaybackRate(media, playbackRate);
-    } else if (media.playbackRate !== 1 && media.playbackRate !== 0) {
+      this.catchUpRate = media.playbackRate;
+    } else if (
+      media.playbackRate !== 1 &&
+      media.playbackRate !== 0 &&
+      // Out of live range only reset the last catch-up rate. Any other rate is the user's.
+      (inLiveRange || media.playbackRate === lastCatchUpRate)
+    ) {
       this.changeMediaPlaybackRate(media, 1);
     }
   };

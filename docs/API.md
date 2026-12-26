@@ -879,6 +879,8 @@ When set to a value greater than `1`, the latency-controller will adjust `video.
 
 The default value is `1`, which disables playback rate adjustment. Set `maxLiveSyncPlaybackRate` to a value greater than `1` to enable playback rate adjustment at the live edge.
 
+When playback is far behind the live edge (DVR playback), the latency-controller resets its own catch-up rate to `1` once. After that, `video.playbackRate` can be set by the application and is left alone until playback is near the live edge again. The exception is the start of an interstitial asset: a rate above `1`, up to `maxLiveSyncPlaybackRate`, is then set to `1` and not restored afterwards.
+
 ### `liveMaxUnchangedPlaylistRefresh`
 
 (default: `Infinity`)
