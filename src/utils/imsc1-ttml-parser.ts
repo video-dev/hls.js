@@ -119,10 +119,9 @@ function parseTTML(ttml: string, syncTime: number): Array<VTTCue> {
       cue.id = generateCueId(cue.startTime, cue.endTime, cue.text);
 
       const region = regionElements[cueElement.getAttribute('region')];
-      const style = styleElements[cueElement.getAttribute('style')];
 
       // Apply styles to cue
-      const styles = getTtmlStyles(region, style, styleElements);
+      const styles = getTtmlStyles(region, cueElement, styleElements);
       const { textAlign } = styles;
       if (textAlign) {
         // cue.positionAlign not settable in FF~2016
@@ -190,13 +189,26 @@ function collectText(element, trim): string {
   }, '');
 }
 
+// The style attribute is a space separated list of ids (IDREFS)
+function getReferencedStyles(element, styleElements) {
+  return (element?.getAttribute('style') || '')
+    .split(/\s+/)
+    .filter((id) => Object.prototype.hasOwnProperty.call(styleElements, id))
+    .map((id) => styleElements[id]);
+}
+
 function getTtmlStyles(
   region,
-  style,
+  cueElement,
   styleElements,
 ): { [style: string]: string } {
   const ttsNs = 'http://www.w3.org/ns/ttml#styling';
-  let regionStyle = null;
+  // Lowest precedence first, so a later style reference wins
+  const sources = [
+    ...getReferencedStyles(region, styleElements),
+    region,
+    ...getReferencedStyles(cueElement, styleElements),
+  ];
   const styleAttributes = [
     'displayAlign',
     'textAlign',
@@ -212,22 +224,13 @@ function getTtmlStyles(
     // 'writingMode'
   ];
 
-  const regionStyleName = region?.hasAttribute('style')
-    ? region.getAttribute('style')
-    : null;
-
-  if (regionStyleName && styleElements.hasOwnProperty(regionStyleName)) {
-    regionStyle = styleElements[regionStyleName];
-  }
-
   return styleAttributes.reduce((styles, name) => {
-    const value =
-      getAttributeNS(style, ttsNs, name) ||
-      getAttributeNS(region, ttsNs, name) ||
-      getAttributeNS(regionStyle, ttsNs, name);
-    if (value) {
-      styles[name] = value;
-    }
+    sources.forEach((source) => {
+      const value = getAttributeNS(source, ttsNs, name);
+      if (value) {
+        styles[name] = value;
+      }
+    });
     return styles;
   }, {});
 }
