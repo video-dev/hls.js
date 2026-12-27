@@ -22,6 +22,7 @@ import {
   mapFragmentIntersection,
   mapPartIntersection,
   mergeDetails,
+  updateFragPTSDTS,
 } from '../../../src/utils/level-helper';
 import { logger } from '../../../src/utils/logger';
 import type { MediaFragment } from '../../../src/loader/fragment';
@@ -480,6 +481,78 @@ expect: ${JSON.stringify(merged.fragments[i])}`,
         ).to.deep.equal(merged.fragments[i]);
       });
       expect(newPlaylist.playlistParsingError).to.be.null;
+    });
+
+    it('marks a delta update failed when the previous playlist already has a fragment with the hint sequence number', function () {
+      const head = (mediaSequence: number) => `#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-VERSION:9
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=24,PART-HOLD-BACK=3
+#EXT-X-PART-INF:PART-TARGET=1
+#EXT-X-MEDIA-SEQUENCE:${mediaSequence}
+`;
+      const segments = (from: number, to: number) => {
+        let text = '';
+        for (let sn = from; sn <= to; sn++) {
+          text += `#EXTINF:4,\ns${sn}.m4s\n`;
+        }
+        return text;
+      };
+      const partOf = (sn: number) =>
+        `#EXT-X-PART:DURATION=1,URI="s${sn}.0.m4s",INDEPENDENT=YES
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="s${sn}.1.m4s"
+`;
+      // Previous playlist: segments 100-104, fragment hint 105. Segment 104 has PTS.
+      const previous = parseLevelPlaylist(
+        head(100) + segments(100, 104) + partOf(105),
+      );
+      updateFragPTSDTS(
+        previous,
+        previous.fragments[4],
+        16.01,
+        20.02,
+        16.01,
+        20.02,
+        false,
+        logger,
+      );
+      // A later playlist lists segment 105 complete. Its fragment is timed against the previous details:
+      // alignSliding puts it at previous.fragments[5], and previous.fragmentHint (sn 105) stays.
+      const later = parseLevelPlaylist(
+        head(100) + segments(100, 105) + partOf(106),
+      );
+      updateFragPTSDTS(
+        previous,
+        later.fragments[5],
+        20.03,
+        24.01,
+        20.03,
+        24.01,
+        false,
+        logger,
+      );
+      expect(previous.fragments.map((frag) => frag.sn).join(',')).to.equal(
+        '100,101,102,103,104,105',
+      );
+      const hint = previous.fragmentHint as MediaFragment;
+      expect(hint.sn).to.equal(105);
+
+      // Delta update skips 101-106 and lists 107-108. The previous playlist has no segment 106.
+      const update = parseLevelPlaylist(
+        head(101) +
+          '#EXT-X-SKIP:SKIPPED-SEGMENTS=6\n' +
+          segments(107, 108) +
+          partOf(109),
+      );
+      mergeDetails(previous, update, logger);
+      expect(
+        update.deltaUpdateFailed,
+        `deltaUpdateFailed (fragments: ${update.fragments.map((frag) => frag?.sn).join(',')})`,
+      ).to.equal(true);
+      expect(update.fragments.map((frag) => frag.sn).join(',')).to.equal(
+        '107,108',
+      );
+      expect(update.fragments).not.to.include(hint);
     });
 
     it('merges initSegments', function () {
