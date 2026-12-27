@@ -1,6 +1,7 @@
 import { Events } from '../events';
 import { PlaylistLevelType } from '../types/loader';
 import Cea608Parser from '../utils/cea-608-parser';
+import Cea708Parser from '../utils/cea-708-parser';
 import { IMSC1_CODEC, parseIMSC1 } from '../utils/imsc1-ttml-parser';
 import { subtitleOptionsIdentical } from '../utils/media-option-attributes';
 import { appendUint8Array } from '../utils/mp4-tools';
@@ -56,17 +57,16 @@ export class TimelineController implements ComponentAPI {
   private nonNativeCaptionsTracks: Record<string, NonNativeTextTrack> = {};
   private cea608Parser1?: Cea608Parser;
   private cea608Parser2?: Cea608Parser;
+  private cea608Outputs: Record<string, OutputFilter> = {};
+  private cea708Parser?: Cea708Parser;
   private lastCc: number = -1; // Last video (CEA-608) fragment CC
   private lastSn: number = -1; // Last video (CEA-608) fragment MSN
   private lastPartIndex: number = -1; // Last video (CEA-608) fragment Part Index
   private prevCC: number = -1; // Last subtitle fragment CC
   private vttCCs: VTTCCs = newVTTCCs();
-  private captionsProperties: {
-    textTrack1: TrackProperties;
-    textTrack2: TrackProperties;
-    textTrack3: TrackProperties;
-    textTrack4: TrackProperties;
-  };
+  // By track name: "textTrack1" to "textTrack4", and "service<n>" for CEA-708
+  // services that do not share a track with a CEA-608 channel
+  private captionsProperties: Record<string, TrackProperties>;
 
   constructor(hls: Hls) {
     this.hls = hls;
@@ -128,6 +128,8 @@ export class TimelineController implements ComponentAPI {
     // @ts-ignore
     this.hls = this.config = this.media = null;
     this.cea608Parser1 = this.cea608Parser2 = undefined;
+    this.cea608Outputs = {};
+    this.cea708Parser = undefined;
   }
 
   private initCea608Parsers() {
@@ -137,6 +139,29 @@ export class TimelineController implements ComponentAPI {
     const channel4 = new OutputFilter(this, 'textTrack4');
     this.cea608Parser1 = new Cea608Parser(1, channel1, channel2);
     this.cea608Parser2 = new Cea608Parser(3, channel3, channel4);
+    this.cea608Outputs = {
+      textTrack1: channel1,
+      textTrack2: channel2,
+      textTrack3: channel3,
+      textTrack4: channel4,
+    };
+  }
+
+  /**
+   * Decode the CEA-708 services that the Multivariant Playlist declares.
+   * @param services - Service numbers with the name of their track
+   */
+  private initCea708Parser(services: Record<number, string>) {
+    this.cea708Parser = new Cea708Parser(
+      Object.keys(services).map(Number),
+      (serviceNumber) => {
+        const trackName = services[serviceNumber];
+        // The CEA-608 channel of this track is only there for streams that declare a
+        // service but do not have it. Now that it is found, do not mix the two.
+        this.cea608Outputs[trackName]?.disable();
+        return new OutputFilter(this, trackName);
+      },
+    );
   }
 
   public addCues(
@@ -329,6 +354,12 @@ export class TimelineController implements ComponentAPI {
       this.cea608Parser1.reset();
       this.cea608Parser2.reset();
     }
+    if (this.cea708Parser) {
+      this.cea708Parser = undefined;
+      // Create new outputs for the next stream, which may have CEA-608 only
+      this.cea608Parser1 = this.cea608Parser2 = undefined;
+      this.cea608Outputs = {};
+    }
   }
 
   private onSubtitleTracksUpdated(
@@ -362,19 +393,26 @@ export class TimelineController implements ComponentAPI {
     data: ManifestLoadedData,
   ) {
     if (this.config.enableCEA708Captions && data.captions) {
+      const services: Record<number, string> = {};
+      const channels = data.captions.map(({ instreamId }) => instreamId);
       data.captions.forEach((captionsTrack) => {
-        const instreamIdMatch = /(?:CC|SERVICE)([1-4])/.exec(
+        const instreamIdMatch = /^(?:CC([1-4])|SERVICE([1-9]\d?))$/.exec(
           captionsTrack.instreamId as string,
         );
         if (!instreamIdMatch) {
           return;
         }
-        const trackName = `textTrack${instreamIdMatch[1]}`;
-        const trackProperties: TrackProperties =
-          this.captionsProperties[trackName];
-        if (!trackProperties) {
-          return;
+        const [, channel, service] = instreamIdMatch;
+        let trackName = `textTrack${channel || service}`;
+        if (service) {
+          if (+service > 4 || channels.indexOf(`CC${service}`) !== -1) {
+            trackName = `service${service}`;
+          }
+          services[service] = trackName;
         }
+        const trackProperties: TrackProperties = (this.captionsProperties[
+          trackName
+        ] ||= { label: '', languageCode: '' });
         trackProperties.label = captionsTrack.name;
         if (captionsTrack.lang) {
           // optional attribute
@@ -382,6 +420,9 @@ export class TimelineController implements ComponentAPI {
         }
         trackProperties.media = captionsTrack;
       });
+      if (Object.keys(services).length) {
+        this.initCea708Parser(services);
+      }
     }
   }
 
@@ -393,7 +434,7 @@ export class TimelineController implements ComponentAPI {
   private onFragLoading(event: Events.FRAG_LOADING, data: FragLoadingData) {
     // if this frag isn't contiguous, clear the parser so cues with bad start/end times aren't added to the textTrack
     if (this.enabled && data.frag.type === PlaylistLevelType.MAIN) {
-      const { cea608Parser1, cea608Parser2, lastSn } = this;
+      const { cea608Parser1, cea608Parser2, cea708Parser, lastSn } = this;
       const { cc, sn } = data.frag;
       const partIndex = data.part?.index ?? -1;
       if (cea608Parser1 && cea608Parser2) {
@@ -404,6 +445,7 @@ export class TimelineController implements ComponentAPI {
         ) {
           cea608Parser1.reset();
           cea608Parser2.reset();
+          cea708Parser?.reset();
         }
       }
       this.lastCc = cc as number;
@@ -629,6 +671,7 @@ export class TimelineController implements ComponentAPI {
         const ccdatas = this.extractCea608Data(ccBytes);
         this.cea608Parser1!.addData(samples[i].pts, ccdatas[0]);
         this.cea608Parser2!.addData(samples[i].pts, ccdatas[1]);
+        this.cea708Parser?.addData(samples[i].pts, ccBytes);
       }
     }
   }

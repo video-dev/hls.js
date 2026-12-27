@@ -8,6 +8,7 @@ export default class OutputFilter {
   private startTime: number | null = null;
   private endTime: number | null = null;
   private screen: CaptionScreen | null = null;
+  private enabled: boolean = true;
 
   constructor(timelineController: TimelineController, trackName: string) {
     this.timelineController = timelineController;
@@ -29,7 +30,18 @@ export default class OutputFilter {
     this.startTime = null;
   }
 
+  /**
+   * Drop the current cue and those that follow.
+   */
+  disable() {
+    this.enabled = false;
+    this.startTime = null;
+  }
+
   newCue(startTime: number, endTime: number, screen: CaptionScreen) {
+    if (!this.enabled) {
+      return;
+    }
     if (this.startTime === null || this.startTime > startTime) {
       this.startTime = startTime;
     }

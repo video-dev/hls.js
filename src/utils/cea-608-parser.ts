@@ -212,7 +212,7 @@ const enum VerboseLevel {
   DATA = 3,
 }
 
-class CaptionsLogger {
+export class CaptionsLogger {
   public time: number | null = null;
   public verboseLevel: VerboseLevel = VerboseLevel.ERROR;
 
@@ -249,7 +249,7 @@ const DEFAULT_PEN_STYLES: Readonly<PenStyles> = Object.freeze({
   flash: false,
 });
 
-class PenState {
+export class PenState {
   styles: Readonly<PenStyles> = DEFAULT_PEN_STYLES;
 
   get foreground(): string | null {
