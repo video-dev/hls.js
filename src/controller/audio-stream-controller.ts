@@ -771,7 +771,11 @@ class AudioStreamController
     if (isMediaFragment(frag)) {
       const track = this.switchingTrack;
       if (track) {
+        const switchedFrom = this.bufferedTrack;
         this.bufferedTrack = track;
+        if (!switchedFrom) {
+          this.completeAudioSwitch(track);
+        }
       }
     }
     this.fragBufferedComplete(frag, part);

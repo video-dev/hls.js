@@ -612,6 +612,59 @@ describe('AudioStreamController', function () {
     });
   });
 
+  describe('onFragBuffered while switching tracks', function () {
+    let frag: MediaFragment;
+    const switchingTrack: AudioTrackSwitchingData = {
+      ...audioTracks[1],
+      flushImmediate: true,
+    };
+
+    beforeEach(function () {
+      const controller = audioStreamController as any;
+      frag = new Fragment(PlaylistLevelType.AUDIO, 'data://') as MediaFragment;
+      frag.sn = 1;
+      frag.level = 1;
+      controller.fragCurrent = frag;
+      controller.switchingTrack = switchingTrack;
+      sandbox.stub(controller, 'fragBufferedComplete');
+      sandbox.stub(audioStreamController.hls, 'trigger');
+    });
+
+    it('completes the switch when no other track is buffered, without waiting for the track to play', function () {
+      (audioStreamController as any).bufferedTrack = null;
+
+      (audioStreamController as any).onFragBuffered(Events.FRAG_BUFFERED, {
+        frag,
+        part: null,
+      });
+
+      expect((audioStreamController as any).switchingTrack).to.be.null;
+      expect((audioStreamController as any).bufferedTrack).to.equal(
+        switchingTrack,
+      );
+      expect(audioStreamController.hls.trigger).to.have.been.calledWith(
+        Events.AUDIO_TRACK_SWITCHED,
+        { ...switchingTrack },
+      );
+    });
+
+    it('waits for the track to play when another track is buffered', function () {
+      (audioStreamController as any).bufferedTrack = audioTracks[0];
+
+      (audioStreamController as any).onFragBuffered(Events.FRAG_BUFFERED, {
+        frag,
+        part: null,
+      });
+
+      expect((audioStreamController as any).switchingTrack).to.equal(
+        switchingTrack,
+      );
+      expect(audioStreamController.hls.trigger).to.not.have.been.calledWith(
+        Events.AUDIO_TRACK_SWITCHED,
+      );
+    });
+  });
+
   describe('onError BUFFER_APPEND_NO_PROGRESS', function () {
     it('marks the audio fragment as a gap at appendErrorMaxRetry', function () {
       const frag = new Fragment(PlaylistLevelType.AUDIO, '');
