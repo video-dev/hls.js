@@ -775,6 +775,29 @@ describe('BaseStreamController', function () {
         expect(result!.end).to.equal(370);
       });
 
+      it('measures the forward buffer from a paused playhead at 0 when the first frame is buffered just after it', function () {
+        const frag = new Fragment(
+          PlaylistLevelType.MAIN,
+          'http://example.com/seg0.ts',
+        ) as MediaFragment;
+        frag.sn = 0;
+        frag.level = 2;
+        frag.setStart(0);
+        frag.setDuration(12.5);
+        fragmentTracker.state = FragmentState.OK;
+        fragmentTracker.getBufferedFrag = sinon.stub().returns(frag);
+        media.paused = true;
+        media.buffered = new TimeRangesMock([0.0333, 31.6]);
+
+        const result = (baseStreamController as any).getFwdBufferInfo(
+          media,
+          PlaylistLevelType.MAIN,
+        );
+
+        expect(result.len).to.equal(31.6);
+        expect(result.end).to.equal(31.6);
+      });
+
       it('should bridge a gap over a PARTIAL fragment marked as a gap', function () {
         const frag = new Fragment(
           PlaylistLevelType.MAIN,

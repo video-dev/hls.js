@@ -805,6 +805,98 @@ http://www.example.com/high.m3u8`;
     });
   });
 
+  describe('FRAG_BUFFERED after the browser evicted media ahead of the playhead', function () {
+    const bitrate = 2800000;
+    let loadFragment: sinon.SinonStub;
+    const fragBuffered = (quotaSeconds: number | null) => {
+      // FragmentTracker sets its estimate before StreamController handles FRAG_BUFFERED
+      fragmentTracker.forwardEviction = quotaSeconds
+        ? {
+            frag: mockFragments[1],
+            parent: PlaylistLevelType.MAIN,
+            sourceBufferName: 'video',
+            buffer: quotaSeconds,
+          }
+        : null;
+      streamController['onFragBuffered'](Events.FRAG_BUFFERED, {
+        frag: mockFragments[1],
+        part: null,
+        stats: new LoadStats(),
+        id: PlaylistLevelType.MAIN,
+      });
+    };
+
+    beforeEach(function () {
+      const level = new Level({
+        attrs: new AttrList({}),
+        bitrate,
+        name: '',
+        url: '',
+      });
+      level.details = new LevelDetails('');
+      level.details.live = false;
+      const levels: Level[] = [];
+      levels[mockFragments[1].level] = level;
+      streamController['levels'] = levels;
+      streamController['levelLastLoaded'] = level;
+      streamController['media'] = { readyState: 0 } as any;
+      sinon.stub(hls, 'loadLevel').get(() => mockFragments[1].level);
+      sinon
+        .stub(hls, 'nextLoadLevel')
+        .get(() => mockFragments[1].level)
+        .set(() => {});
+      sinon
+        .stub(streamController as any, 'getLevelDetails')
+        .returns(level.details);
+      sinon.stub(streamController as any, '_streamEnded').returns(false);
+      // Paused at 0, buffered to 29.983, with later range at 52.133 from evicted middle
+      sinon.stub(streamController as any, 'getMainFwdBufferInfo').returns({
+        len: 29.983,
+        start: 0.033,
+        end: 29.983,
+        nextStart: 52.133,
+        buffered: [
+          { start: 0.033, end: 29.983 },
+          { start: 52.133, end: 60.449 },
+        ],
+        bufferedIndex: 0,
+      });
+      sinon
+        .stub(streamController as any, 'getNextFragment')
+        .returns(mockFragments[4]);
+      loadFragment = sinon.stub(streamController as any, 'loadFragment');
+      streamController.state = State.IDLE;
+    });
+
+    it('limits the forward buffer to the estimated quota, less the playing and next segments', function () {
+      fragBuffered(45);
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(25);
+    });
+
+    it('does not limit the forward buffer when nothing was evicted', function () {
+      fragBuffered(null);
+
+      expect(streamController['getQuotaBufferLength'](bitrate)).to.equal(
+        Number.POSITIVE_INFINITY,
+      );
+    });
+
+    it('keeps loading toward the forward buffer target when nothing was evicted', function () {
+      streamController['doTickIdle']();
+
+      expect(loadFragment).to.have.been.calledOnce;
+    });
+
+    it('stays idle once the forward buffer reaches the quota estimated from forward eviction', function () {
+      fragBuffered(45);
+
+      streamController['doTickIdle']();
+
+      expect(loadFragment).to.not.have.been.called;
+    });
+  });
+
   describe('onError MEDIA_SOURCE_REQUIRES_RESET', function () {
     const resetError = (
       name: string,
