@@ -18121,6 +18121,11 @@
       "version": "1.7.6-0.canary.12161",
       "commit": "7d51214f06e4b129cd0a4be8d063d8ab5ce5c722",
       "url": "https://3dbd3dda.hls-js-dev.pages.dev/"
+    },
+    {
+      "version": "1.7.6-0.canary.12162",
+      "commit": "e83cd8067836577e09df5e881764ef3c46f0ba36",
+      "url": "https://dfc6bb15.hls-js-dev.pages.dev/"
     }
   ]
 }
