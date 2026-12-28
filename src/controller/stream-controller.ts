@@ -976,6 +976,11 @@ export default class StreamController
 
   private onFragBuffered(event: Events.FRAG_BUFFERED, data: FragBufferedData) {
     const { frag, part } = data;
+    // FragmentTracker handles FRAG_BUFFERED first
+    const eviction = this.fragmentTracker.forwardEviction;
+    if (eviction) {
+      this.setSourceBufferQuota(eviction);
+    }
     const bufferedMainFragment = frag.type === PlaylistLevelType.MAIN;
     if (bufferedMainFragment) {
       if (this.fragContextChanged(frag)) {
@@ -1627,7 +1632,7 @@ export default class StreamController
     buffer,
     parent,
     sourceBufferName,
-  }: ErrorData) {
+  }: Pick<ErrorData, 'frag' | 'buffer' | 'parent' | 'sourceBufferName'>) {
     if (!frag || !buffer || !sourceBufferName) {
       // An empty SourceBuffer says nothing about its capacity
       return;

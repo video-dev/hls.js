@@ -4,7 +4,7 @@ import {
   FLUSH_SAFETY_MARGIN,
   type FragmentTracker,
   getEarliestElementaryStreamStart,
-  getFragmentBytes,
+  getQuotaSeconds,
 } from './fragment-tracker';
 import { ErrorDetails, ErrorTypes } from '../errors';
 import { Events } from '../events';
@@ -1523,8 +1523,8 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
     const eviction = this.fragmentTracker.getQuotaEviction(
       type,
       frag.type,
-      playing,
       BufferHelper.getBuffered(sb),
+      playing,
       appendBytes,
       share,
     );
@@ -1602,14 +1602,8 @@ transfer tracks: ${stringify(transferredTracks, (key, value) => (key === 'initSe
         return;
       }
     }
-    const segmentBytes = getFragmentBytes(frag) * share;
     const fallback: QuotaFallback = {
-      buffer: segmentBytes
-        ? Math.min(
-            (bufferedBytes * frag.duration) / segmentBytes,
-            eviction.bufferedSeconds,
-          )
-        : 0,
+      buffer: getQuotaSeconds(eviction, frag, share),
       bufferInfo,
       bytes: appendBytes,
       level: frag.level,

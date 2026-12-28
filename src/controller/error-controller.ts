@@ -258,14 +258,15 @@ export default class ErrorController
         return;
       case ErrorDetails.BUFFER_FULL_ERROR: {
         const { errorAction, frag, buffer } = data;
-        // Switch to a lower level when appends exceeded appendErrorMaxRetry, or in auto mode when the SourceBuffer cannot hold two segments of this one
+        // Switch to a lower level when appends exceeded appendErrorMaxRetry,
+        // or when in auto mode with less than two segments buffered.
         const switchAction =
           data.parent === PlaylistLevelType.MAIN &&
           (!errorAction ||
             (hls.autoLevelEnabled &&
               frag &&
               buffer !== undefined &&
-              buffer < 2 * frag.duration))
+              buffer < frag.duration * 2))
             ? this.getLevelSwitchAction(data, data.level)
             : null;
         if (switchAction?.nextAutoLevel !== undefined) {

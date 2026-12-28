@@ -659,8 +659,8 @@ number of segments needed to start a playback of Live stream. Buffering will beg
 
 (default: `30` seconds)
 
-Maximum buffer length in seconds. If buffer length is/become less than this value, a new fragment will be loaded.
-This is the guaranteed buffer length HLS.js will try to reach, regardless of maxBufferSize.
+Desired minimum buffer length in seconds. HLS.js will try to buffer at least `maxBufferLength` regardless of `maxBufferSize`.
+When a SourceBuffer runs out of room (with `QuotaExceededError`, or buffered media ahead of the playhead is evicted on append), HLS.js limits forward buffering to an estimated quota for the loaded source asset.
 
 ### `backBufferLength`
 
