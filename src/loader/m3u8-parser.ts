@@ -385,7 +385,7 @@ export default class M3U8Parser {
         // INF
         frag.duration = parseFloat(duration);
         // avoid sliced strings    https://github.com/video-dev/hls.js/issues/939
-        const title = (' ' + result[2]).slice(1);
+        const title = result[2] ? (' ' + result[2]).slice(1) : '';
         frag.title = title || null;
         frag.tagList.push(title ? ['INF', duration, title] : ['INF', duration]);
       } else if (result[3]) {
