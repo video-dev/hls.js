@@ -2131,8 +2131,15 @@ export class FragmentTracker implements ComponentAPI {
     addAsGap(frag: MediaFragment): void;
     // (undocumented)
     destroy(): void;
-    detectEvictedFragments(elementaryStream: SourceBufferName, timeRange: TimeRanges, playlistType: PlaylistLevelType, appendedFrag?: MediaFragment | null, appendedPart?: Part | null, removeAppending?: boolean): void;
+    detectEvictedFragments(elementaryStream: SourceBufferName, timeRange: TimeRanges, playlistType: PlaylistLevelType, appendedFrag?: MediaFragment | null, appendedPart?: Part | null, removeAppending?: boolean): boolean;
     detectPartialFragments(data: FragBufferedData): void;
+    // (undocumented)
+    forwardEviction: {
+        frag: MediaFragment;
+        parent: PlaylistLevelType;
+        sourceBufferName: SourceBufferName;
+        buffer: number;
+    } | null;
     // (undocumented)
     fragBuffered(frag: MediaFragment, force?: true): FragmentEntity | undefined;
     gapFragments(): MediaFragment[];
@@ -2142,7 +2149,7 @@ export class FragmentTracker implements ComponentAPI {
     getFragAtPos(position: number, levelType: PlaylistLevelType, buffered?: boolean): MediaFragment | null;
     getPartialFragment(time: number): MediaFragment | null;
     // (undocumented)
-    getQuotaEviction(sourceBufferName: SourceBufferName, levelType: PlaylistLevelType, playingFrag: MediaFragment | null, buffered: TimeRanges, bytesNeeded: number, share: number): {
+    getQuotaEviction(sourceBufferName: SourceBufferName, levelType: PlaylistLevelType, buffered: TimeRanges, playingFrag?: MediaFragment | null, bytesNeeded?: number, share?: number): {
         bufferedBytes: number;
         bufferedSeconds: number;
         evictEnd: number;

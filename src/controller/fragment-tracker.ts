@@ -42,10 +42,18 @@ export class FragmentTracker implements ComponentAPI {
         [key in SourceBufferName]?: TimeRanges;
       }
     | null = Object.create(null);
+  // currentTime when timeRanges were stored
+  private playhead: number = 0;
 
   private bufferPadding: number = 0.2;
   private hls: Hls | null;
   private hasGaps: boolean = false;
+  public forwardEviction: {
+    frag: MediaFragment;
+    parent: PlaylistLevelType;
+    sourceBufferName: SourceBufferName;
+    buffer: number;
+  } | null = null;
 
   constructor(hls: Hls) {
     this.hls = hls;
@@ -84,6 +92,7 @@ export class FragmentTracker implements ComponentAPI {
       // @ts-ignore
       this.endListFragments =
       this.timeRanges =
+      this.forwardEviction =
         null;
   }
 
@@ -160,13 +169,16 @@ export class FragmentTracker implements ComponentAPI {
     appendedFrag?: MediaFragment | null,
     appendedPart?: Part | null,
     removeAppending?: boolean,
-  ) {
+  ): boolean {
     if (this.timeRanges) {
       this.timeRanges[elementaryStream] = timeRange;
     }
     // Check if any flagged fragments have been unloaded
     // excluding anything newer than appendedPartSn
     const appendedPartSn = appendedPart?.fragment.sn || -1;
+    const appended = appendedPart || appendedFrag;
+    const playhead = this.playhead;
+    let evictedAhead = false;
     Object.keys(this.fragments).forEach((key) => {
       const fragmentEntity = this.fragments[key];
       if (!fragmentEntity || !this.hls) {
@@ -202,6 +214,12 @@ export class FragmentTracker implements ComponentAPI {
         if (isNotBuffered) {
           // Unregister partial fragment as it needs to load again to be reused
           this.removeFragment(frag);
+          // Ahead of the playhead, outside the appended media and the fragment after it
+          evictedAhead ||=
+            !!appended &&
+            frag.start >= playhead &&
+            (frag.end <= appended.start + FLUSH_SAFETY_MARGIN ||
+              frag.start >= appended.end + FLUSH_SAFETY_MARGIN);
         }
         return isNotBuffered;
       });
@@ -225,15 +243,18 @@ export class FragmentTracker implements ComponentAPI {
         }
       }
     });
+    return evictedAhead;
   }
 
   /**
    * Checks if the fragment passed in is loaded in the buffer properly
    * Partially loaded fragments will be registered as a partial fragment
+   * Handles fragment removal for browser SourceBuffer ejection
    */
   public detectPartialFragments(data: FragBufferedData) {
     const timeRanges = this.timeRanges;
     const { frag, part, id: playlistType } = data;
+    this.forwardEviction = null;
     if (!timeRanges || !isMediaFragment(frag)) {
       return;
     }
@@ -243,6 +264,7 @@ export class FragmentTracker implements ComponentAPI {
       return;
     }
     const isFragHint = !frag.relurl;
+    let evictedFrom: SourceBufferName[] | undefined;
     Object.keys(timeRanges).forEach((elementaryStream: SourceBufferName) => {
       const streamInfo = frag.elementaryStreams[elementaryStream];
       if (!streamInfo) {
@@ -256,18 +278,42 @@ export class FragmentTracker implements ComponentAPI {
         partial,
         timeRange,
       );
-      this.detectEvictedFragments(
-        elementaryStream,
-        timeRange,
-        playlistType,
-        frag,
-        part,
-      );
+      if (
+        this.detectEvictedFragments(
+          elementaryStream,
+          timeRange,
+          playlistType,
+          frag,
+          part,
+        )
+      ) {
+        (evictedFrom ||= []).push(elementaryStream);
+      }
     });
     fragmentEntity.loaded = null;
     const trackNames = Object.keys(fragmentEntity.range) as SourceBufferName[];
     if (trackNames.length) {
       this.bufferedEnd(fragmentEntity, frag);
+      evictedFrom?.forEach((sourceBufferName) => {
+        // Estimate from the fragments kept, including the one just buffered
+        const buffer = getQuotaSeconds(
+          this.getQuotaEviction(
+            sourceBufferName,
+            frag.type,
+            timeRanges[sourceBufferName] as TimeRanges,
+          ),
+          frag,
+        );
+        const smallest = this.forwardEviction;
+        if (buffer && (!smallest || buffer < smallest.buffer)) {
+          this.forwardEviction = {
+            frag,
+            parent: frag.type,
+            sourceBufferName,
+            buffer,
+          };
+        }
+      });
       if (!isPartial(fragmentEntity)) {
         // Remove older fragment parts from lookup after frag is tracked as buffered
         this.removeParts(frag.sn - 1, frag.type);
@@ -512,6 +558,7 @@ export class FragmentTracker implements ComponentAPI {
     }
     // Store the latest timeRanges loaded in the buffer
     this.timeRanges = timeRanges;
+    this.playhead = this.hls?.media?.currentTime || 0;
   }
 
   private onFragBuffered(event: Events.FRAG_BUFFERED, data: FragBufferedData) {
@@ -545,10 +592,10 @@ export class FragmentTracker implements ComponentAPI {
   public getQuotaEviction(
     sourceBufferName: SourceBufferName,
     levelType: PlaylistLevelType,
-    playingFrag: MediaFragment | null,
     buffered: TimeRanges,
-    bytesNeeded: number,
-    share: number,
+    playingFrag?: MediaFragment | null,
+    bytesNeeded: number = 0,
+    share: number = 1,
   ): {
     bufferedBytes: number;
     bufferedSeconds: number;
@@ -703,6 +750,21 @@ export function getEarliestElementaryStreamStart(frag: MediaFragment): number {
     }
   }
   return earliest;
+}
+
+// Seconds of `frag`'s level that the buffered bytes amount to, capped at the seconds buffered
+export function getQuotaSeconds(
+  {
+    bufferedBytes,
+    bufferedSeconds,
+  }: { bufferedBytes: number; bufferedSeconds: number },
+  frag: Fragment,
+  share: number = 1,
+): number {
+  const segmentBytes = getFragmentBytes(frag) * share;
+  return segmentBytes
+    ? Math.min((bufferedBytes * frag.duration) / segmentBytes, bufferedSeconds)
+    : 0;
 }
 
 export function getFragmentBytes(frag: Fragment): number {

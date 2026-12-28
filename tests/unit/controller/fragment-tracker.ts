@@ -1,4 +1,5 @@
 import { expect, use } from 'chai';
+import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import {
   FragmentState,
@@ -752,8 +753,8 @@ describe('FragmentTracker', function () {
       const eviction = fragmentTracker.getQuotaEviction(
         'video',
         PlaylistLevelType.MAIN,
-        playing,
         timeRanges.video,
+        playing,
         1000,
         1,
       );
@@ -786,8 +787,8 @@ describe('FragmentTracker', function () {
       const eviction = fragmentTracker.getQuotaEviction(
         'audiovideo',
         PlaylistLevelType.MAIN,
-        playing,
         timeRanges.audiovideo,
+        playing,
         500,
         1,
       );
@@ -807,8 +808,8 @@ describe('FragmentTracker', function () {
       const eviction = fragmentTracker.getQuotaEviction(
         'audio',
         PlaylistLevelType.MAIN,
-        playing,
         timeRanges.video,
+        playing,
         500,
         1,
       );
@@ -834,8 +835,8 @@ describe('FragmentTracker', function () {
       const eviction = fragmentTracker.getQuotaEviction(
         'audio',
         PlaylistLevelType.MAIN,
-        playing,
         range,
+        playing,
         750,
         0.5,
       );
@@ -862,8 +863,8 @@ describe('FragmentTracker', function () {
       const eviction = fragmentTracker.getQuotaEviction(
         'video',
         PlaylistLevelType.MAIN,
-        playing,
         timeRanges.video,
+        playing,
         1000,
         1,
       );
@@ -885,8 +886,8 @@ describe('FragmentTracker', function () {
       const eviction = fragmentTracker.getQuotaEviction(
         'video',
         PlaylistLevelType.MAIN,
-        playing,
         createMockBuffer([{ startPTS: 10, endPTS: 30 }]),
+        playing,
         1000,
         1,
       );
@@ -913,8 +914,8 @@ describe('FragmentTracker', function () {
       const eviction = fragmentTracker.getQuotaEviction(
         'video',
         PlaylistLevelType.MAIN,
-        playing,
         timeRanges.video,
+        playing,
         1000,
         1,
       );
@@ -942,8 +943,8 @@ describe('FragmentTracker', function () {
       const eviction = fragmentTracker.getQuotaEviction(
         'video',
         PlaylistLevelType.MAIN,
-        playing,
         timeRanges.video,
+        playing,
         1000,
         1,
       );
@@ -961,8 +962,8 @@ describe('FragmentTracker', function () {
       const eviction = fragmentTracker.getQuotaEviction(
         'video',
         PlaylistLevelType.MAIN,
-        playing,
         timeRanges.video,
+        playing,
         1000,
         1,
       );
@@ -985,8 +986,8 @@ describe('FragmentTracker', function () {
       const eviction = fragmentTracker.getQuotaEviction(
         'video',
         PlaylistLevelType.MAIN,
-        null,
         timeRanges.video,
+        null,
         1000,
         1,
       );
@@ -997,6 +998,120 @@ describe('FragmentTracker', function () {
         evictEnd: 0,
         evictBytes: 0,
       });
+    });
+  });
+
+  describe('forwardEviction', function () {
+    const videoOnly = [ElementaryStreamTypes.VIDEO];
+    let hls: Hls;
+    let fragmentTracker: FragmentTracker;
+    let playhead: number;
+    const video = (...ranges: Array<[number, number]>) => ({
+      video: createMockBuffer(
+        ranges.map(([startPTS, endPTS]) => ({ startPTS, endPTS })),
+      ),
+    });
+
+    beforeEach(function () {
+      hls = new Hls({});
+      fragmentTracker = new FragmentTracker(hls);
+      playhead = 0;
+      sinon.stub(hls, 'media').get(() => ({ currentTime: playhead }));
+    });
+
+    afterEach(function () {
+      hls.destroy();
+    });
+
+    it('estimates the quota in seconds of the appended fragment from the fragments kept when its append evicts media ahead of the playhead', function () {
+      const frags = [0, 1, 2, 3].map((sn) =>
+        createQuotaFragment(sn, sn * 10, sn * 10 + 10, videoOnly, 1000),
+      );
+      frags.forEach((frag) =>
+        bufferQuotaFragment(hls, frag, video([0, frag.end])),
+      );
+      const appended = createQuotaFragment(4, 40, 50, videoOnly, 2000);
+
+      bufferQuotaFragment(hls, appended, video([0, 20], [40, 50]));
+
+      // 4000 bytes kept (sn 0, 1 and 4) at 2000 bytes per 10 s
+      expect(fragmentTracker.forwardEviction).to.deep.equal({
+        frag: appended,
+        parent: PlaylistLevelType.MAIN,
+        sourceBufferName: 'video',
+        buffer: 20,
+      });
+      expect(fragmentTracker.getState(frags[2])).to.equal(
+        FragmentState.NOT_LOADED,
+      );
+      expect(fragmentTracker.getState(frags[3])).to.equal(
+        FragmentState.NOT_LOADED,
+      );
+    });
+
+    it('clears the estimate when the next buffered fragment evicts nothing', function () {
+      [0, 1, 2].forEach((sn) =>
+        bufferQuotaFragment(
+          hls,
+          createQuotaFragment(sn, sn * 10, sn * 10 + 10, videoOnly, 1000),
+          video([0, sn * 10 + 10]),
+        ),
+      );
+      bufferQuotaFragment(
+        hls,
+        createQuotaFragment(3, 30, 40, videoOnly, 1000),
+        video([0, 10], [30, 40]),
+      );
+      expect(fragmentTracker.forwardEviction).to.not.equal(null);
+
+      bufferQuotaFragment(
+        hls,
+        createQuotaFragment(4, 40, 50, videoOnly, 1000),
+        video([0, 10], [30, 50]),
+      );
+
+      expect(fragmentTracker.forwardEviction).to.equal(null);
+    });
+
+    it('ignores frames removed from the fragment after the appended one up to its next keyframe', function () {
+      const next = createQuotaFragment(2, 20, 30, videoOnly, 1000);
+      bufferQuotaFragment(
+        hls,
+        createQuotaFragment(0, 0, 10, videoOnly, 1000),
+        video([0, 10]),
+      );
+      bufferQuotaFragment(hls, next, video([0, 10], [20, 30]));
+
+      bufferQuotaFragment(
+        hls,
+        createQuotaFragment(1, 10, 20, videoOnly, 1000),
+        video([0, 20], [21, 30]),
+      );
+
+      expect(fragmentTracker.getState(next)).to.equal(FragmentState.NOT_LOADED);
+      expect(fragmentTracker.forwardEviction).to.equal(null);
+    });
+
+    it('ignores media evicted behind the playhead, including the start of the fragment it is in', function () {
+      const behind = createQuotaFragment(0, 0, 10, videoOnly, 1000);
+      bufferQuotaFragment(hls, behind, video([0, 10]));
+      bufferQuotaFragment(
+        hls,
+        createQuotaFragment(1, 10, 20, videoOnly, 1000),
+        video([0, 20]),
+      );
+      playhead = 15;
+
+      bufferQuotaFragment(
+        hls,
+        createQuotaFragment(2, 20, 30, videoOnly, 1000),
+        video([12, 30]),
+      );
+
+      expect(fragmentTracker.getState(behind)).to.equal(
+        FragmentState.NOT_LOADED,
+      );
+      expect(fragmentTracker.forwardEviction).to.equal(null);
     });
   });
 });
