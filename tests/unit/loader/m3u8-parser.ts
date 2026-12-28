@@ -627,6 +627,8 @@ chop/segment-5.ts
     expect(result.fragments).to.have.lengthOf(5);
     expect(result.fragments[0].cc).to.equal(0);
     expect(result.fragments[0].duration).to.equal(6);
+    expect(result.fragments[0].title).to.be.null;
+    expect(result.fragments[0].tagList).to.deep.equal([['INF', '6.000000']]);
     expect(result.fragments[4].sn).to.equal(4);
     expect(result.fragments[0].level).to.equal(0);
     expect(result.fragments[4].cc).to.equal(0);
