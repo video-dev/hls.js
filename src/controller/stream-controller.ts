@@ -1386,6 +1386,9 @@ export default class StreamController
           endPTS,
           startDTS,
           endDTS,
+          false,
+          video.videoStartPTS,
+          video.videoEndPTS,
         );
         if (this.backtrackFragment) {
           this.backtrackFragment = frag;

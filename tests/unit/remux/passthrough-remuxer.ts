@@ -563,6 +563,23 @@ describe('passthrough-remuxer', function () {
       expect(seekResult.video!.firstKeyFramePTS).to.be.closeTo(20.1, 1e-6);
     });
 
+    it('reports the presentation range of video when audio starts before video', function () {
+      const segment = muxedMp4Fragment(
+        [sample(4 * VIDEO_TIMESCALE, 24, 0, 0)],
+        [16, 16, 16, 16],
+        false,
+        Math.round(0.1 * VIDEO_TIMESCALE),
+        0,
+        AUDIO_TIMESCALE,
+      );
+      const result = remuxMuxedSegment(segment, 0, 0, 4);
+
+      expect(result.initSegment!.trackId, 'synced on audio').to.equal(2);
+      expect(result.video!.startPTS).to.equal(0);
+      expect(result.video!.videoStartPTS).to.be.closeTo(0.1, 1e-6);
+      expect(result.video!.videoEndPTS).to.be.closeTo(4.1, 1e-6);
+    });
+
     it('converts both keyFrameStart and non-zero initPTS.baseTime using their own timescales', function () {
       // Media timestamps are offset by +10 s relative to playlist time:
       // audio starts at 10 s (baseTime = 80000 at 8 kHz), video at 10.1 s.

@@ -23,6 +23,8 @@ export interface ElementaryStreamInfo {
   startDTS: number;
   endDTS: number;
   partial?: boolean;
+  videoStartPTS?: number;
+  videoEndPTS?: number;
 }
 
 export type ElementaryStreams = Record<
@@ -407,6 +409,8 @@ export class Fragment extends BaseSegment {
     startDTS: number,
     endDTS: number,
     partial: boolean = false,
+    videoStartPTS?: number,
+    videoEndPTS?: number,
   ) {
     const { elementaryStreams } = this;
     const info = elementaryStreams[type];
@@ -417,6 +421,8 @@ export class Fragment extends BaseSegment {
         startDTS,
         endDTS,
         partial,
+        videoStartPTS,
+        videoEndPTS,
       };
       return;
     }
@@ -425,6 +431,13 @@ export class Fragment extends BaseSegment {
     info.endPTS = Math.max(info.endPTS, endPTS);
     info.startDTS = Math.min(info.startDTS, startDTS);
     info.endDTS = Math.max(info.endDTS, endDTS);
+    if (videoStartPTS !== undefined && videoEndPTS !== undefined) {
+      info.videoStartPTS = Math.min(
+        info.videoStartPTS ?? videoStartPTS,
+        videoStartPTS,
+      );
+      info.videoEndPTS = Math.max(info.videoEndPTS ?? videoEndPTS, videoEndPTS);
+    }
   }
 }
 

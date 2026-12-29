@@ -558,6 +558,17 @@ class PassThroughRemuxer extends Logger implements Remuxer {
       dropped: 0,
       encrypted,
     };
+    if (
+      hasAudio &&
+      videoSampleTimestamps?.ptsMin !== undefined &&
+      videoSampleTimestamps.ptsMax !== undefined
+    ) {
+      const offset = initPTS.baseTime / initPTS.timescale;
+      track.videoStartPTS =
+        videoSampleTimestamps.ptsMin / videoSampleTimestamps.timescale - offset;
+      track.videoEndPTS =
+        videoSampleTimestamps.ptsMax / videoSampleTimestamps.timescale - offset;
+    }
 
     result.audio = hasAudio && !hasVideo ? track : undefined;
     result.video = hasVideo ? track : undefined;
