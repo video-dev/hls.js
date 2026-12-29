@@ -2028,6 +2028,10 @@ export class Fragment extends BaseSegment {
     startPTS?: number;
     // (undocumented)
     tagList: Array<string[]>;
+    // @internal
+    timing?: {
+        changes: number;
+    };
     // (undocumented)
     title: string | null;
     // (undocumented)
@@ -3618,10 +3622,24 @@ export class LevelDetails {
     get fragmentEnd(): number;
     // (undocumented)
     fragmentHint?: MediaFragment;
+    // @internal
+    fragmentMarks?: {
+        at: number;
+        ptsBoundSN?: number;
+        inits?: (Fragment | null)[];
+        alignedSN?: number;
+        alignedEndSN?: number;
+        startOffPTS?: boolean;
+        misplacedSN?: number;
+    };
     // (undocumented)
     fragments: MediaFragment[];
     // (undocumented)
     get fragmentStart(): number;
+    // @internal
+    fragmentTiming?: {
+        changes: number;
+    };
     // (undocumented)
     hasKey(levelKey: LevelKey): boolean;
     // (undocumented)

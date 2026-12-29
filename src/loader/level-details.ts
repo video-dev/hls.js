@@ -19,6 +19,40 @@ export class LevelDetails {
   public fragments: MediaFragment[];
   public fragmentHint?: MediaFragment;
   public partList: Part[] | null = null;
+  /**
+   * Counts changes to fragments of the playlists of one type that one player loads, shared by their details: any
+   * change to the timing or init segment of a fragment one of the details holds raises it. Set by the playlist
+   * loader. The fragments get it too once the details have marks (`Fragment.timing`): their `setStart` and `setDuration`
+   * raise it, so a fragment an app moves with them is walked over again. Details without it never have marks that
+   * hold.
+   * @internal
+   */
+  public fragmentTiming?: { changes: number };
+  /**
+   * What `mergeDetails` and `alignSliding` last found about the fragments and the fragment hint, valid while
+   * `fragmentTiming` holds the count `at`.
+   * - `ptsBoundSN`, an upper bound: no fragment with a later sequence number has `startPTS` and `endPTS`
+   *   (undefined: not known).
+   * - `inits`: every init segment a fragment holds (it may list more), `null` when one may hold none (undefined: not
+   *   known).
+   * - `alignedSN`: the fragment the last PTS alignment started from. Fragments up to `alignedEndSN` have the timing it
+   *   gives them; when `mergeDetails` carried it over from the previous playlist, later ones were listed by the update.
+   * - `startOffPTS`: a fragment with PTS may have a start other than its startPTS.
+   * - `misplacedSN`, valid whatever the count: a segment these details hold the previous playlist's fragment hint for,
+   *   although the hint has an earlier sequence number (the previous playlist's fragments already reached it when the
+   *   merge filled skipped segments with them and the hint). Alignment walks move such a fragment each time they pass
+   *   it, so while it is in the playlist no walk is bounded and no alignment is carried.
+   * @internal
+   */
+  public fragmentMarks?: {
+    at: number;
+    ptsBoundSN?: number;
+    inits?: (Fragment | null)[];
+    alignedSN?: number;
+    alignedEndSN?: number;
+    startOffPTS?: boolean;
+    misplacedSN?: number;
+  };
   public dateRanges: Record<string, DateRange | undefined>;
   public dateRangeTagCount: number = 0;
   public live: boolean = true;

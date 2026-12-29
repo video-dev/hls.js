@@ -742,6 +742,44 @@ segment-0.m4s
     });
   });
 
+  describe('timelineOffset', function () {
+    it('applies timelineOffset to the fragments of fresh details without counting a change', function () {
+      const url = 'https://example.com/video.m3u8';
+      hls.config.timelineOffset = 10;
+      const details = M3U8Parser.parseLevelPlaylist(
+        `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:6
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXTINF:6,
+segment-0.ts
+#EXTINF:6,
+segment-1.ts
+#EXT-X-ENDLIST`,
+        url,
+        0,
+        PlaylistLevelType.MAIN,
+        0,
+        {},
+      );
+      details.fragmentTiming = { changes: 0 };
+      const levelInfo = new Level(parsedLevel({ bitrate: 1_000_000, url }));
+      levelController.playlistLoaded(0, {
+        details,
+        id: 0,
+        level: 0,
+        levelInfo,
+        networkDetails: new Response('ok'),
+        stats: new LoadStats(),
+        deliveryDirectives: null,
+      });
+      expect(details.fragments.map((f) => f.start)).to.deep.equal([10, 16]);
+      // No other details hold these fragments yet. Counting a change here would stop every bounded alignment of a
+      // player with timelineOffset set, on every reload.
+      expect(details.fragmentTiming.changes).to.equal(0);
+    });
+  });
+
   describe('Redundant Streams', function () {
     it('assigns redundant failure fallback variants a Content Steering Pathway ID`', function () {
       const { levels: parsedLevels } = M3U8Parser.parseMasterPlaylist(

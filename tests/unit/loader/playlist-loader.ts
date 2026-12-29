@@ -8,6 +8,7 @@ import PlaylistLoader from '../../../src/loader/playlist-loader';
 import HlsMock from '../../mocks/hls.mock';
 import { multivariantPlaylistWithPathways } from '../controller/level-controller';
 import type Hls from '../../../src/hls';
+import type { LevelDetails } from '../../../src/loader/level-details';
 import type {
   LoaderCallbacks,
   LoaderConfiguration,
@@ -86,5 +87,52 @@ describe('PlaylistLoader tests', function () {
         url: 'http://example.cpm/program.m3u8',
       });
     });
+  });
+
+  it('gives the details of each playlist type one change counter per player', function () {
+    const media = `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-MEDIA-SEQUENCE:1
+#EXTINF:6,
+segment1.m4s
+`;
+    const otherLoader = new PlaylistLoader(new HlsMock({}) as unknown as Hls);
+    const loaded: LevelDetails[] = [];
+    [playlistLoader, otherLoader].forEach((loader) => {
+      sandbox
+        .stub(loader as any, 'handlePlaylistLoaded')
+        .callsFake((details: LevelDetails) => {
+          loaded.push(details);
+        });
+    });
+    const load = (loader: PlaylistLoader, type: string, data = media) => {
+      (loader as any).handleTrackOrLevelPlaylist(
+        { data, url: 'http://example.com/media.m3u8' },
+        new LoadStats(),
+        { type, url: 'http://example.com/media.m3u8', id: 0, level: 0 },
+        null,
+        undefined,
+      );
+      return loaded[loaded.length - 1];
+    };
+    const level = load(playlistLoader, 'level');
+    const otherLevel = load(playlistLoader, 'level');
+    const audio = load(playlistLoader, 'audioTrack');
+    // A playlist that turns I-frames only keeps the counter of its type
+    const iframesLevel = load(
+      playlistLoader,
+      'level',
+      media.replace('#EXTM3U', '#EXTM3U\n#EXT-X-I-FRAMES-ONLY'),
+    );
+    const otherPlayerLevel = load(otherLoader, 'level');
+    otherLoader.destroy();
+    expect(level.fragmentTiming).to.be.an('object');
+    expect(otherLevel.fragmentTiming).to.equal(level.fragmentTiming);
+    expect(iframesLevel.iframesOnly).to.equal(true);
+    expect(iframesLevel.fragmentTiming).to.equal(level.fragmentTiming);
+    expect(audio.fragmentTiming).to.be.an('object');
+    expect(audio.fragmentTiming).to.not.equal(level.fragmentTiming);
+    expect(otherPlayerLevel.fragmentTiming).to.be.an('object');
+    expect(otherPlayerLevel.fragmentTiming).to.not.equal(level.fragmentTiming);
   });
 });

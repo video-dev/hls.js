@@ -39,11 +39,11 @@ import {
   removeEventListener,
 } from '../utils/event-listener-helper';
 import {
-  alignSliding,
   findPart,
   getFragmentWithSN,
   getPartWith,
   updateFragPTSDTS,
+  updateFragStartPTS,
 } from '../utils/level-helper';
 import { estimatedAudioBitrate } from '../utils/mediacapabilities-helper';
 import { appendUint8Array } from '../utils/mp4-tools';
@@ -2487,12 +2487,13 @@ export default class BaseStreamController
           if (chunkMeta.partial) {
             if (part && chunkMeta.part === 0) {
               drift = part.start - info.startPTS;
-              frag.startPTS = frag.maxStartPTS = info.startPTS;
-              frag.startDTS = info.startDTS;
-              if (frag.start !== 0) {
-                frag.setStart(info.startPTS);
-              }
-              alignSliding(details, frag, drift);
+              updateFragStartPTS(
+                details,
+                frag,
+                info.startPTS,
+                info.startDTS,
+                drift,
+              );
             }
           } else {
             drift = updateFragPTSDTS(
