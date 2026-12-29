@@ -897,6 +897,50 @@ http://www.example.com/high.m3u8`;
     });
   });
 
+  describe('synchronizeToLiveEdge', function () {
+    const edge = 16.16109705215417;
+    const liveSyncPosition = 14.161097052154169;
+    let details: LevelDetails;
+
+    const setMedia = (currentTime: number, ...ranges: [number, number][]) => {
+      const media = {
+        currentTime,
+        duration: 16.161111,
+        readyState: 2,
+        buffered: new TimeRangesMock(...ranges),
+      } as unknown as HTMLMediaElement;
+      streamController['media'] = media;
+      return media;
+    };
+
+    beforeEach(function () {
+      details = new LevelDetails('');
+      details.live = true;
+      details.targetduration = 2;
+      for (let sn = 1; sn <= 8; sn++) {
+        const frag = new Fragment(PlaylistLevelType.MAIN, '') as MediaFragment;
+        frag.sn = sn;
+        frag.setStart(((sn - 1) * edge) / 8);
+        frag.duration = edge / 8;
+        details.fragments.push(frag);
+      }
+      sinon.stub(hls, 'liveSyncPosition').get(() => liveSyncPosition);
+      streamController['_hasEnoughToStart'] = true;
+    });
+
+    it('does not seek when playback stalls past the live edge in the buffered range containing the edge (#8264)', function () {
+      const media = setMedia(16.161111, [10.100702, 16.161111]);
+      streamController['synchronizeToLiveEdge'](details);
+      expect(media.currentTime).to.equal(16.161111);
+    });
+
+    it('seeks to the live sync position when playback is past the live edge in a buffered range after the edge', function () {
+      const media = setMedia(17, [10.100702, 16.1], [16.5, 18]);
+      streamController['synchronizeToLiveEdge'](details);
+      expect(media.currentTime).to.equal(liveSyncPosition);
+    });
+  });
+
   describe('onError MEDIA_SOURCE_REQUIRES_RESET', function () {
     const resetError = (
       name: string,
