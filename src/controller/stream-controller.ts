@@ -722,7 +722,8 @@ export default class StreamController
     const end = levelDetails.edge;
     const withinSlidingWindow =
       currentTime >= start - config.maxFragLookUpTolerance &&
-      currentTime <= end;
+      (currentTime <= end ||
+        currentTime <= BufferHelper.bufferInfo(media, end, 0).end);
     // Continue if we can seek forward to sync position or if current time is outside of sliding window
     if (
       liveSyncPosition !== null &&
