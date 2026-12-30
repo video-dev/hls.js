@@ -18,6 +18,7 @@ import {
 import {
   addSliding,
   adjustSliding,
+  alignSliding,
   computeReloadInterval,
   mapFragmentIntersection,
   mapPartIntersection,
@@ -2180,6 +2181,155 @@ audio_5441.m4s`;
 
       loadMain(5);
       expect(starts(loadAudio(0, 5)), 'fr [5-7]').to.deep.equal([10, 12, 14]);
+    });
+  });
+
+  describe('live alternate audio alignment after media timestamp correction (#8143)', function () {
+    // Live sliding window of three 2s segments with audio PROGRAM-DATE-TIME 0.5s later than main
+    const livePlaylist = (startSN: number, name: string, pdtOffset: number) => {
+      const programDateTime = new Date(
+        Date.UTC(2026, 0, 1) + (startSN * 2 + pdtOffset) * 1000,
+      );
+      let m3u8 = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:${startSN}
+#EXT-X-PROGRAM-DATE-TIME:${programDateTime.toISOString()}`;
+      for (let sn = startSN; sn < startSN + 3; sn++) {
+        m3u8 += `\n#EXTINF:2.000,\n${name}/${sn}.ts`;
+      }
+      return m3u8;
+    };
+    const starts = (details: LevelDetails) =>
+      details.fragments.map((f) => f.start);
+
+    let hls: HlsTestable;
+    let levelInfo: Level;
+    let audioTrack: MediaPlaylist;
+    let mainDetails: LevelDetails | undefined;
+    let audioDetails: LevelDetails | undefined;
+
+    beforeEach(function () {
+      hls = createStreamControllerTestHls();
+      levelInfo = new Level({
+        attrs: new AttrList({}),
+        bitrate: 0,
+        name: '',
+        url: '',
+      });
+      audioTrack = {
+        attrs: new AttrList({}) as MediaAttributes,
+        autoselect: true,
+        bitrate: 0,
+        default: true,
+        forced: false,
+        groupId: 'aud',
+        id: 0,
+        name: 'en',
+        type: 'AUDIO' as AudioPlaylistType,
+        url: '',
+      };
+      mainDetails = audioDetails = undefined;
+      hls.trigger(Events.MANIFEST_PARSED, {
+        levels: [levelInfo],
+        audioTracks: [audioTrack],
+        iframeVariants: [],
+        subtitleTracks: [],
+        sessionData: null,
+        sessionKeys: null,
+        firstLevel: 0,
+        stats: new LoadStats(),
+        audio: true,
+        video: true,
+        altAudio: true,
+      });
+      hls.trigger(Events.AUDIO_TRACKS_UPDATED, { audioTracks: [audioTrack] });
+    });
+
+    afterEach(function () {
+      hls.destroy();
+    });
+
+    function loadMain(startSN: number): LevelDetails {
+      const details = parseLevelPlaylist(
+        livePlaylist(startSN, 'video', 0),
+        'http://example.com/video.m3u8',
+      );
+      if (mainDetails) {
+        mergeDetails(mainDetails, details, logger);
+      }
+      mainDetails = details;
+      hls.trigger(Events.LEVEL_LOADED, {
+        details,
+        levelInfo,
+        level: 0,
+        id: 0,
+        stats: new LoadStats(),
+        networkDetails: new Response('ok'),
+        deliveryDirectives: null,
+      });
+      return details;
+    }
+
+    function loadAudio(startSN: number): LevelDetails {
+      const details = parseLevelPlaylist(
+        livePlaylist(startSN, 'audio', 0.5),
+        'http://example.com/audio.m3u8',
+        PlaylistLevelType.AUDIO,
+      );
+      if (audioDetails) {
+        mergeDetails(audioDetails, details, logger);
+      }
+      audioDetails = details;
+      hls.trigger(Events.AUDIO_TRACK_LOADED, {
+        details,
+        track: audioTrack,
+        id: 0,
+        groupId: 'aud',
+        stats: new LoadStats(),
+        networkDetails: new Response('ok'),
+        deliveryDirectives: null,
+      });
+      return details;
+    }
+
+    // Timing update for the first part of a segment (like updateLevelTiming with partial chunk metadata)
+    function bufferFirstPart(
+      details: LevelDetails,
+      sn: number,
+      startPTS: number,
+    ) {
+      const frag = details.fragments[sn - details.startSN];
+      const drift = frag.start - startPTS;
+      frag.startPTS = frag.maxStartPTS = frag.startDTS = startPTS;
+      frag.setStart(startPTS);
+      alignSliding(details, frag, drift);
+    }
+
+    function loadAndCorrectAudioPosition() {
+      loadMain(0);
+      const details = loadAudio(0);
+      expect(starts(details), 'aligned on PDT').to.deep.equal([0.5, 2.5, 4.5]);
+      bufferFirstPart(details, 2, 4);
+      expect(starts(details), 'aligned on PTS').to.deep.equal([0, 2, 4]);
+    }
+
+    it('keeps audio positioned by media timestamps on updates that overlap the last update', function () {
+      loadAndCorrectAudioPosition();
+
+      loadMain(1);
+      const details = loadAudio(1);
+      expect(starts(details)).to.deep.equal([2, 4, 6]);
+      expect(details.PTSKnown).to.be.true;
+    });
+
+    it('aligns audio on PDT when an update does not overlap the last update', function () {
+      loadAndCorrectAudioPosition();
+
+      loadMain(4);
+      const details = loadAudio(4);
+      expect(starts(details)).to.deep.equal([8.5, 10.5, 12.5]);
+      expect(details.PTSKnown).to.be.false;
     });
   });
 

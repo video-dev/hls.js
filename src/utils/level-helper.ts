@@ -207,8 +207,9 @@ export function mergeDetails(
         if (newFrag.duration) {
           PTSFrag = newFrag;
         }
-
-        // PTS is known when any segment has startPTS and endPTS
+      }
+      // Segments positioned by media timestamps keep that position in overlapping updates
+      if (oldDetails.PTSKnown) {
         newDetails.PTSKnown = newDetails.alignedSliding = true;
       }
 
