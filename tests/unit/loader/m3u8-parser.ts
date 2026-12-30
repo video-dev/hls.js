@@ -79,6 +79,47 @@ video.m3u8
     );
   });
 
+  describe('when some variants have unknown codecs', function () {
+    const iframeVariant =
+      '#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=100000,CODECS="avc1.64001f",RESOLUTION=640x360,URI="iframe.m3u8"';
+
+    const parse = (...variantCodecs: string[]) =>
+      M3U8Parser.parseMasterPlaylist(
+        [
+          '#EXTM3U',
+          ...variantCodecs.map(
+            (codecs, i) =>
+              `#EXT-X-STREAM-INF:BANDWIDTH=${i + 1}000000,CODECS="${codecs}",RESOLUTION=1280x720\nvideo-${i}.m3u8`,
+          ),
+          iframeVariant,
+        ].join('\n'),
+        'http://example.com/master.m3u8',
+      );
+    const urls = (levels: { url: string }[]) =>
+      levels.map(({ url }) => url.replace('http://example.com/', ''));
+
+    it('does not add I-frame variants to levels', function () {
+      const result = parse('avc1.64001f', 'xxxx.1', 'xxxx.2');
+      expect(urls(result.levels)).to.deep.equal(['video-0.m3u8']);
+      expect(urls(result.iframeVariants)).to.deep.equal(['iframe.m3u8']);
+    });
+
+    it('does not replace levels with I-frame variants when no level has known codecs', function () {
+      const result = parse('xxxx.1', 'xxxx.2');
+      expect(urls(result.levels)).to.deep.equal([
+        'video-0.m3u8',
+        'video-1.m3u8',
+      ]);
+      expect(urls(result.iframeVariants)).to.deep.equal(['iframe.m3u8']);
+    });
+
+    it('does not count I-frame variants as levels with known codecs', function () {
+      const result = parse('avc1.64001f', 'xxxx.1');
+      expect(urls(result.levels)).to.deep.equal(['video-0.m3u8']);
+      expect(urls(result.iframeVariants)).to.deep.equal(['iframe.m3u8']);
+    });
+  });
+
   it('parses manifest containing comment', function () {
     const manifest = `#EXTM3U
 #EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=836280,CODECS="mp4a.40.2,avc1.64001f",RESOLUTION=848x360,NAME="480"
