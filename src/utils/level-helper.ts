@@ -441,9 +441,12 @@ export function mapFragmentIntersection(
   const newFrags = newDetails.fragmentHint
     ? newDetails.fragments.concat(newDetails.fragmentHint)
     : newDetails.fragments;
-  const oldFrags = oldDetails.fragmentHint?.duration
-    ? oldDetails.fragments.concat(oldDetails.fragmentHint)
-    : oldDetails.fragments;
+  const lastOldFrag = oldDetails.fragments[oldDetails.fragments.length - 1];
+  const oldFrags =
+    oldDetails.fragmentHint?.duration &&
+    (!lastOldFrag || oldDetails.fragmentHint.sn > lastOldFrag.sn)
+      ? oldDetails.fragments.concat(oldDetails.fragmentHint)
+      : oldDetails.fragments;
 
   for (let i = start; i <= end; i++) {
     const oldFrag = oldFrags[delta + i];
