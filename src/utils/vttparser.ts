@@ -354,13 +354,13 @@ export class VTTParser {
       }
 
       let alreadyCollectedLine = false;
-      while (_this.buffer) {
-        // We can't parse a line until we have the full line.
-        if (!/\r\n|\n/.test(_this.buffer)) {
-          return this;
-        }
-
+      while (_this.buffer || alreadyCollectedLine) {
         if (!alreadyCollectedLine) {
+          // We can't parse a line until we have the full line.
+          if (!/\r\n|\n/.test(_this.buffer)) {
+            return this;
+          }
+
           line = collectNextLine();
         } else {
           alreadyCollectedLine = false;
@@ -385,7 +385,8 @@ export class VTTParser {
             continue;
           case 'ID':
             // Check for the start of NOTE blocks.
-            if (/^NOTE($|[ \t])/.test(line)) {
+            // A line with '-->' is not a comment, but a (malformed) timing line.
+            if (/^NOTE($|[ \t])/.test(line) && line.indexOf('-->') === -1) {
               _this.state = 'NOTE';
               break;
             }
@@ -449,6 +450,10 @@ export class VTTParser {
           case 'BADCUE':
             // 54-62 - Collect and discard the remaining cue.
             if (!line) {
+              _this.state = 'ID';
+            } else if (line.indexOf('-->') !== -1) {
+              // A timing line starts a new cue here too.
+              alreadyCollectedLine = true;
               _this.state = 'ID';
             }
         }

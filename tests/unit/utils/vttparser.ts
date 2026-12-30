@@ -308,4 +308,114 @@ Hello after ad
       expect(a.id).to.equal(b.id);
     });
   });
+
+  describe('cues that are not separated by a blank line', function () {
+    const initPTS = { baseTime: 0, timescale: 90000, trackId: 0 };
+    const vttCCs: VTTCCs = {
+      ccOffset: 0,
+      presentationOffset: 0,
+      0: { start: 0, prevCC: -1, new: false },
+    };
+
+    function parseCues(vtt: string) {
+      const parsedCallback = sinon.spy();
+      const errorCallback = sinon.spy();
+      parseWebVTT(
+        toArrayBuffer(vtt),
+        initPTS,
+        vttCCs,
+        0,
+        0,
+        parsedCallback,
+        errorCallback,
+      );
+      expect(errorCallback, 'parsed without error').to.not.have.been.called;
+      return parsedCallback
+        .getCall(0)
+        .firstArg.map(({ startTime, endTime, text }) => [
+          startTime,
+          endTime,
+          text,
+        ]);
+    }
+
+    it('starts a new cue at a timing line that follows cue text', function () {
+      const cues = parseCues(`WEBVTT
+
+00:00:01.000 --> 00:00:02.000
+one
+00:00:02.000 --> 00:00:03.000
+two
+00:00:03.000 --> 00:00:04.000
+three
+
+00:00:04.000 --> 00:00:05.000
+four
+`);
+
+      expect(cues).to.deep.equal([
+        [1, 2, 'one'],
+        [2, 3, 'two'],
+        [3, 4, 'three'],
+        [4, 5, 'four'],
+      ]);
+    });
+
+    it('starts a new cue at a timing line that follows a cue without text', function () {
+      const cues = parseCues(`WEBVTT
+
+00:00:01.000 --> 00:00:02.000
+00:00:02.000 --> 00:00:03.000
+two
+
+00:00:03.000 --> 00:00:04.000
+three
+`);
+
+      expect(cues).to.deep.equal([
+        [1, 2, ''],
+        [2, 3, 'two'],
+        [3, 4, 'three'],
+      ]);
+    });
+
+    it('starts a new cue at a timing line that follows a cue with invalid timings', function () {
+      const cues = parseCues(`WEBVTT
+
+00:00:01.000 --> 00:00:02.000
+one
+00:00:02.000 -->
+two
+00:00:03.000 --> 00:00:04.000
+three
+00:00:04.000 --> 00:00:05.000
+four
+`);
+
+      expect(cues).to.deep.equal([
+        [1, 2, 'one'],
+        [3, 4, 'three'],
+        [4, 5, 'four'],
+      ]);
+    });
+
+    it('starts a new cue at a timing line that follows a text line with NOTE and an arrow', function () {
+      const cues = parseCues(`WEBVTT
+
+00:00:01.000 --> 00:00:02.000
+NOTE a --> b
+00:00:02.000 --> 00:00:03.000
+two
+
+00:00:03.000 --> 00:00:04.000
+three
+`);
+
+      expect(cues).to.deep.equal([
+        [1, 2, ''],
+        [2, 3, 'two'],
+        [3, 4, 'three'],
+      ]);
+    });
+  });
 });
