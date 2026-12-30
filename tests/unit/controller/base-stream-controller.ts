@@ -1841,4 +1841,68 @@ describe('BaseStreamController', function () {
       );
     });
   });
+
+  describe('getNextPart', function () {
+    const makeFrag = (sn: number, start: number) => {
+      const frag = new Fragment(PlaylistLevelType.MAIN, '') as MediaFragment;
+      frag.sn = sn;
+      frag.duration = 2.1;
+      frag.setStart(start);
+      return frag;
+    };
+    // Segments of two 1s parts and a 0.1s last part
+    const makePartList = () => {
+      const segment1 = makeFrag(1, 0);
+      const segment2 = makeFrag(2, 2.1);
+      return [
+        [segment1, 0, 1],
+        [segment1, 1, 1],
+        [segment1, 2, 0.1],
+        [segment2, 2.1, 1],
+        [segment2, 3.1, 1],
+      ].map(([fragment, start, duration]: [MediaFragment, number, number]) => ({
+        fragment,
+        start,
+        duration,
+        end: start + duration,
+        independent: true,
+        gap: false,
+        loaded: false,
+      })) as unknown as Part[];
+    };
+    const appendParts = (partList: Part[], indexes: number[]) => {
+      indexes.forEach((i) => {
+        (partList[i] as { loaded: boolean }).loaded = true;
+        baseStreamController.fragPrevious = partList[i].fragment;
+      });
+    };
+
+    it('continues after the last appended part when the target is past the start of the next segment', function () {
+      const partList = makePartList();
+      appendParts(partList, [0, 1]);
+
+      expect(
+        baseStreamController.getNextPart(partList, partList[3].fragment, 2.2),
+      ).to.equal(2);
+    });
+
+    it('selects the part at the target after the last appended fragment is cleared', function () {
+      const partList = makePartList();
+      appendParts(partList, [0, 1]);
+      baseStreamController.fragPrevious = null;
+
+      expect(
+        baseStreamController.getNextPart(partList, partList[3].fragment, 3.5),
+      ).to.equal(4);
+    });
+
+    it('selects the unloaded part at the target when it is behind the last appended part', function () {
+      const partList = makePartList();
+      appendParts(partList, [0, 1, 3]);
+
+      expect(
+        baseStreamController.getNextPart(partList, partList[0].fragment, 2.05),
+      ).to.equal(2);
+    });
+  });
 });

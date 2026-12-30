@@ -1802,6 +1802,12 @@ export default class BaseStreamController
         ((part.independent || independentAttrOmitted) && part.fragment === frag)
       ) {
         nextPart = i;
+        if (
+          contiguous &&
+          mediaFragmentsAreEqual(partList[i - 1].fragment, this.fragPrevious)
+        ) {
+          break;
+        }
       }
       contiguous = loaded && !part.gap;
     }
@@ -1981,7 +1987,8 @@ export default class BaseStreamController
       }
       if (
         mediaFragmentsAreEqual(frag, fragPrevious) &&
-        (!loadingParts ||
+        (fragState === FragmentState.OK ||
+          !loadingParts ||
           partList[0].fragment.sn > fragSn ||
           !levelDetails.live ||
           !partList.some(
@@ -2469,6 +2476,8 @@ export default class BaseStreamController
         part ? ' part: ' + part.index : ''
       } of ${this.fragInfo(frag, false, part)}`,
     );
+    const partsRemaining =
+      !!part && !!getPartWith(details, frag.sn, part.index + 1);
     const parsed = Object.keys(frag.elementaryStreams).reduce(
       (result, type) => {
         const info = frag.elementaryStreams[type];
@@ -2485,6 +2494,8 @@ export default class BaseStreamController
           }
           let drift = 0;
           if (chunkMeta.partial) {
+            // Keep the fragment partial until its last part is buffered
+            info.partial = partsRemaining;
             if (part && chunkMeta.part === 0) {
               drift = part.start - info.startPTS;
               frag.startPTS = frag.maxStartPTS = info.startPTS;
