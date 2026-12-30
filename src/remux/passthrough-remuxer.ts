@@ -506,23 +506,29 @@ class PassThroughRemuxer extends Logger implements Remuxer {
       initSegment.trackId = initPTS.trackId;
     }
 
-    const startDTS = decodeTime - initPTS.baseTime / initPTS.timescale;
+    const baseTrackInit = initData[trackId];
+    const editListOffset =
+      baseTrackInit?.mediaTime && baseTrackInit.timescale
+        ? baseTrackInit.mediaTime / baseTrackInit.timescale
+        : 0;
+    const initPTSOffset = initPTS.baseTime / initPTS.timescale;
+    const ptsOffset = initPTSOffset + editListOffset;
+    const startDTS = decodeTime - ptsOffset;
     const endDTS = startDTS + duration;
-    const startPTS =
+    const rawStartPTS =
       hasVideo && baseOffsetSamples?.ptsMin !== undefined
-        ? baseOffsetSamples.ptsMin / baseOffsetSamples.timescale -
-          initPTS.baseTime / initPTS.timescale
+        ? baseOffsetSamples.ptsMin / baseOffsetSamples.timescale - ptsOffset
         : startDTS;
     // Report the presentation end of stretched I-Frame samples so fragment
     // start/end updates (updateFragPTSDTS) match the appended media
     const endPTS =
       videoPtsEnd !== undefined && videoSampleTimestamps
-        ? videoPtsEnd / videoSampleTimestamps.timescale -
-          initPTS.baseTime / initPTS.timescale
+        ? videoPtsEnd / videoSampleTimestamps.timescale - ptsOffset
         : hasVideo && baseOffsetSamples?.ptsMax
-          ? baseOffsetSamples.ptsMax / baseOffsetSamples.timescale -
-            initPTS.baseTime / initPTS.timescale
+          ? baseOffsetSamples.ptsMax / baseOffsetSamples.timescale - ptsOffset
           : endDTS;
+    const startPTS =
+      editListOffset > 0 && rawStartPTS < 0 && endPTS > 0 ? 0 : rawStartPTS;
 
     // For troubleshooting duplicates of https://github.com/video-dev/hls.js/issues/6777
     // if (videoSampleTimestamps) {
@@ -576,10 +582,15 @@ class PassThroughRemuxer extends Logger implements Remuxer {
       track.independent = independent;
       track.firstKeyFrame = firstKeyFrame;
       if (independent && videoSampleTimestamps.keyFrameStart !== undefined) {
+        const videoEditOffset =
+          initData.video?.mediaTime && initData.video.timescale
+            ? initData.video.mediaTime / initData.video.timescale
+            : 0;
         track.firstKeyFramePTS =
           videoSampleTimestamps.keyFrameStart /
             videoSampleTimestamps.timescale -
-          initPTS.baseTime / initPTS.timescale;
+          initPTSOffset -
+          videoEditOffset;
       }
       if (!isVideoContiguous) {
         result.independent = independent;

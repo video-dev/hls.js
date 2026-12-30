@@ -599,6 +599,7 @@ export interface InitDataTrack {
   codec: string;
   encrypted: boolean;
   supplemental: string | undefined;
+  mediaTime?: number;
 }
 
 type HdlrMetadata = 'meta';
@@ -619,6 +620,7 @@ export interface InitData extends Array<any> {
         timescale: number;
         type: HdlrType;
         stsd: StsdData;
+        mediaTime?: number;
         default?: {
           duration: number;
           sampleSize: number;
@@ -655,9 +657,13 @@ export function parseInitSegment(initSegment: Uint8Array): InitData {
           const stsdBox = findBox(trak, ['mdia', 'minf', 'stbl', 'stsd'])[0];
           const stsd = parseStsd(stsdBox);
           if (type) {
+            const mediaTime = parseEditListMediaTime(trak);
             // Add 'audio', 'video', and 'audiovideo' track records that will map to SourceBuffers
             result[trackId] = { timescale, type, stsd };
             result[type] = { timescale, id: trackId, ...stsd };
+            if (mediaTime) {
+              result[trackId]!.mediaTime = result[type]!.mediaTime = mediaTime;
+            }
           } else {
             // Add 'meta' and other track records
             result[trackId] = {
@@ -685,6 +691,32 @@ export function parseInitSegment(initSegment: Uint8Array): InitData {
   });
 
   return result;
+}
+
+function parseEditListMediaTime(trak: Uint8Array): number {
+  const elst = findBox(trak, ['edts', 'elst'])[0];
+  if (!elst || elst.byteLength < 20) {
+    return 0;
+  }
+  const version = elst[0];
+  const isV1 = version === 1;
+  if (
+    version > 1 ||
+    readUint32(elst, 4) === 0 ||
+    (isV1 && elst.byteLength < 28)
+  ) {
+    return 0;
+  }
+  const mediaTime = isV1
+    ? readSint32(elst, 16) * 0x100000000 + readUint32(elst, 20)
+    : readSint32(elst, 12);
+  const rateOffset = isV1 ? 24 : 16;
+  return mediaTime > 0 &&
+    Number.isSafeInteger(mediaTime) &&
+    readUint16(elst, rateOffset) === 1 &&
+    readUint16(elst, rateOffset + 2) === 0
+    ? mediaTime
+    : 0;
 }
 
 function parseStsd(stsd: Uint8Array): StsdData {
