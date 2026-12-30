@@ -19,8 +19,13 @@ import { LoadStats } from '../../../src/loader/load-stats';
 import M3U8Parser from '../../../src/loader/m3u8-parser';
 import { Level } from '../../../src/types/level';
 import { PlaylistLevelType } from '../../../src/types/loader';
+import { ChunkMetadata } from '../../../src/types/transmuxer';
 import { AttrList } from '../../../src/utils/attr-list';
-import { mergeDetails } from '../../../src/utils/level-helper';
+import {
+  getFragmentWithSN,
+  getPartWith,
+  mergeDetails,
+} from '../../../src/utils/level-helper';
 import { logger } from '../../../src/utils/logger';
 import { mockFragments as mockFragmentArray } from '../../mocks/data';
 import { TimeRangesMock } from '../../mocks/time-ranges.mock';
@@ -894,6 +899,363 @@ http://www.example.com/high.m3u8`;
       streamController['doTickIdle']();
 
       expect(loadFragment).to.not.have.been.called;
+    });
+  });
+
+  describe('LL-HLS part loading', function () {
+    const playlistThroughPart5Of11 = `#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:7
+#EXT-X-PART-INF:PART-TARGET=1.002
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=3.006
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:6.034,
+10.m4s
+#EXT-X-PART:DURATION=1.002,URI="11.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=1.002,URI="11.1.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=1.002,URI="11.2.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=1.002,URI="11.3.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=1.002,URI="11.4.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=1.002,URI="11.5.m4s",INDEPENDENT=YES
+`;
+    // Shorter than the fragment tracker's buffer padding
+    const lastPartOf11 = `#EXT-X-PART:DURATION=0.022,URI="11.6.m4s",INDEPENDENT=YES
+`;
+    const segment11 = `#EXTINF:6.034,
+11.m4s
+`;
+    const firstPartOf12 = `#EXT-X-PART:DURATION=1.002,URI="12.0.m4s",INDEPENDENT=YES
+`;
+    const segment12 = `${[0, 1, 2, 3, 4, 5]
+      .map(
+        (i) => `#EXT-X-PART:DURATION=1.002,URI="12.${i}.m4s",INDEPENDENT=YES\n`,
+      )
+      .join('')}#EXT-X-PART:DURATION=0.022,URI="12.6.m4s",INDEPENDENT=YES
+#EXTINF:6.034,
+12.m4s
+`;
+    const firstPartOf13 = `#EXT-X-PART:DURATION=1.002,URI="13.0.m4s",INDEPENDENT=YES
+`;
+    const preloadHint = (uri: string) =>
+      `#EXT-X-PRELOAD-HINT:TYPE=PART,URI="${uri}"
+`;
+    const playlistWithLastPartOf11 =
+      playlistThroughPart5Of11 + lastPartOf11 + preloadHint('12.0.m4s');
+    const playlistWithSegment11 =
+      playlistThroughPart5Of11 +
+      lastPartOf11 +
+      segment11 +
+      preloadHint('12.0.m4s');
+    const playlistWithFirstPartOf12 =
+      playlistThroughPart5Of11 +
+      lastPartOf11 +
+      segment11 +
+      firstPartOf12 +
+      preloadHint('12.1.m4s');
+    // Parts of 11 declare 0.98s for 1.002s of media
+    const withOverrun = (playlist: string) =>
+      playlist
+        .replace(/DURATION=1\.002,URI="11\./g, 'DURATION=0.98,URI="11.')
+        .replace('#EXTINF:6.034,\n11.m4s', '#EXTINF:5.902,\n11.m4s');
+
+    let level: Level;
+    let partsLoading: Part[];
+    let getMainFwdBufferInfo: sinon.SinonStub;
+
+    const updatePlaylist = (playlist: string) => {
+      const details = M3U8Parser.parseLevelPlaylist(
+        playlist,
+        'http://example.com/playlist.m3u8',
+        0,
+        PlaylistLevelType.MAIN,
+        0,
+        null,
+      );
+      details.fragments[0].initSegment!.data = new Uint8Array(1);
+      if (level.details) {
+        mergeDetails(level.details, details, logger);
+      }
+      level.details = details;
+    };
+    const getPartOf11 = (partIndex: number) =>
+      getPartWith(level.details, 11, partIndex) as Part;
+    const setPartMedia = (part: Part, mediaDuration = part.duration) => {
+      const previousEnd =
+        part.index > 0
+          ? getPartOf11(part.index - 1).elementaryStreams.video?.endPTS
+          : undefined;
+      const start = previousEnd ?? part.start;
+      const end = start + mediaDuration;
+      part.elementaryStreams.video = {
+        startPTS: start,
+        endPTS: end,
+        startDTS: start,
+        endDTS: end,
+      };
+      part.fragment.setElementaryStreamInfo(
+        ElementaryStreamTypes.VIDEO,
+        start,
+        end,
+        start,
+        end,
+      );
+    };
+    const loadPart = (partIndex: number) => {
+      const part = getPartOf11(partIndex);
+      hls.trigger(Events.FRAG_LOADED, {
+        frag: part.fragment,
+        part,
+        payload: new ArrayBuffer(0),
+        networkDetails: null,
+      });
+    };
+    // Parses with the latest playlist, like the transmuxer callbacks
+    const bufferPart = (partIndex: number, mediaDuration?: number) => {
+      const part = getPartOf11(partIndex);
+      const frag = part.fragment;
+      setPartMedia(part, mediaDuration);
+      const bufferEnd = part.elementaryStreams.video!.endPTS;
+      streamController['fragCurrent'] = streamController['fragPrevious'] = frag;
+      streamController.state = State.PARSING;
+      streamController['_handleTransmuxerFlush'](
+        new ChunkMetadata(frag.level, frag.sn, 0, 0, part.index, true),
+      );
+      hls.trigger(Events.BUFFER_APPENDED, {
+        type: 'video',
+        frag,
+        part,
+        chunkMeta: new ChunkMetadata(frag.level, frag.sn, 0),
+        parent: frag.type,
+        timeRanges: {
+          video: new TimeRangesMock([0, bufferEnd]),
+        },
+      });
+      hls.trigger(Events.FRAG_BUFFERED, {
+        frag,
+        part,
+        stats: part.stats,
+        id: frag.type,
+      });
+      streamController['nextLoadPosition'] = part.end;
+      getMainFwdBufferInfo.returns({
+        len: bufferEnd - 3,
+        start: 3,
+        end: bufferEnd,
+        nextStart: undefined,
+        buffered: [{ start: 3, end: bufferEnd }],
+        bufferedIndex: 0,
+      });
+      return frag;
+    };
+    const loadPart5AfterBufferingParts0To4 = () => {
+      updatePlaylist(playlistThroughPart5Of11 + preloadHint('11.6.m4s'));
+      level
+        .details!.partList!.slice(0, 5)
+        .forEach((part) => setPartMedia(part));
+      loadPart(5);
+    };
+
+    beforeEach(function () {
+      level = new Level({
+        attrs: new AttrList({}),
+        bitrate: 2800000,
+        name: '',
+        url: '',
+      });
+      streamController['levels'] = [level];
+      streamController['levelLastLoaded'] = level;
+      streamController['media'] = {
+        readyState: 4,
+        currentTime: 9,
+        paused: false,
+      } as any;
+      streamController['loadingParts'] = true;
+      sinon.stub(hls, 'hasEnoughToStart').get(() => true);
+      sinon.stub(hls, 'loadLevel').get(() => 0);
+      sinon
+        .stub(hls, 'nextLoadLevel')
+        .get(() => 0)
+        .set(() => {});
+      sinon
+        .stub(streamController as any, 'getLevelDetails')
+        .callsFake(() => level.details);
+      sinon.stub(streamController as any, '_streamEnded').returns(false);
+      getMainFwdBufferInfo = sinon.stub(
+        streamController as any,
+        'getMainFwdBufferInfo',
+      );
+      partsLoading = [];
+      sinon
+        .stub(streamController['fragmentLoader'], 'loadPart')
+        .callsFake((frag: Fragment, part: Part) => {
+          partsLoading.push(part);
+          return new Promise(() => {});
+        });
+    });
+
+    afterEach(function () {
+      sinon.restore();
+    });
+
+    describe('when EXTINF is published with the last part', function () {
+      it('loads the last part when it is published while the part before it is appending', function () {
+        loadPart5AfterBufferingParts0To4();
+        updatePlaylist(playlistWithSegment11);
+        const frag = bufferPart(5);
+
+        expect(frag.relurl).to.equal('11.m4s');
+        expect(fragmentTracker.getState(frag)).to.equal(FragmentState.PARTIAL);
+        streamController['doTickIdle']();
+        expect(partsLoading.map((part) => part.relurl)).to.deep.equal([
+          '11.6.m4s',
+        ]);
+      });
+
+      it('loads the last part when parts of the next segment are also published', function () {
+        loadPart5AfterBufferingParts0To4();
+        updatePlaylist(playlistWithSegment11);
+        const frag = bufferPart(5);
+        updatePlaylist(playlistWithFirstPartOf12);
+
+        expect(fragmentTracker.getState(frag)).to.equal(FragmentState.PARTIAL);
+        streamController['doTickIdle']();
+        expect(partsLoading.map((part) => part.relurl)).to.deep.equal([
+          '11.6.m4s',
+        ]);
+      });
+
+      it('completes the segment once its last part is buffered', function () {
+        loadPart5AfterBufferingParts0To4();
+        updatePlaylist(playlistWithSegment11);
+        bufferPart(5);
+        loadPart(6);
+        const frag = bufferPart(6);
+
+        expect(fragmentTracker.getState(frag)).to.equal(FragmentState.OK);
+      });
+
+      it('loads the next segment after its last part is buffered', function () {
+        loadPart5AfterBufferingParts0To4();
+        updatePlaylist(playlistWithSegment11);
+        bufferPart(5);
+        loadPart(6);
+        bufferPart(6);
+        updatePlaylist(playlistWithFirstPartOf12);
+
+        streamController['doTickIdle']();
+        expect(partsLoading.map((part) => part.relurl)).to.deep.equal([
+          '12.0.m4s',
+        ]);
+      });
+    });
+
+    describe('when EXTINF is published with the first part of the next segment', function () {
+      it('loads the last part when it is published while the part before it is appending', function () {
+        loadPart5AfterBufferingParts0To4();
+        updatePlaylist(playlistWithLastPartOf11);
+        const frag = bufferPart(5);
+
+        expect(fragmentTracker.getState(frag)).to.equal(FragmentState.PARTIAL);
+        streamController['doTickIdle']();
+        expect(partsLoading.map((part) => part.relurl)).to.deep.equal([
+          '11.6.m4s',
+        ]);
+      });
+
+      it('loads the next segment after its last part is buffered', function () {
+        loadPart5AfterBufferingParts0To4();
+        updatePlaylist(playlistWithLastPartOf11);
+        bufferPart(5);
+        loadPart(6);
+        bufferPart(6);
+        updatePlaylist(playlistWithFirstPartOf12);
+
+        streamController['doTickIdle']();
+        expect(partsLoading.map((part) => part.relurl)).to.deep.equal([
+          '12.0.m4s',
+        ]);
+      });
+    });
+
+    it('loads parts of the next segment after a segment loaded whole', function () {
+      const playlistWithSegment12 =
+        playlistThroughPart5Of11 + lastPartOf11 + segment11 + segment12;
+      updatePlaylist(playlistWithSegment12 + preloadHint('13.0.m4s'));
+      level
+        .details!.partList!.filter((part) => part.fragment.sn === 11)
+        .forEach((part) => setPartMedia(part));
+      const frag12 = getFragmentWithSN(
+        level.details,
+        12,
+        null,
+      ) as MediaFragment;
+      const { start, end } = frag12;
+      frag12.setElementaryStreamInfo(
+        ElementaryStreamTypes.VIDEO,
+        start,
+        end,
+        start,
+        end,
+      );
+      hls.trigger(Events.FRAG_LOADED, {
+        frag: frag12,
+        part: null,
+        payload: new ArrayBuffer(0),
+        networkDetails: null,
+      });
+      hls.trigger(Events.BUFFER_APPENDED, {
+        type: 'video',
+        frag: frag12,
+        part: null,
+        chunkMeta: new ChunkMetadata(frag12.level, frag12.sn, 0),
+        parent: frag12.type,
+        timeRanges: { video: new TimeRangesMock([0, end]) },
+      });
+      hls.trigger(Events.FRAG_BUFFERED, {
+        frag: frag12,
+        part: null,
+        stats: frag12.stats,
+        id: frag12.type,
+      });
+      streamController['fragCurrent'] = streamController['fragPrevious'] =
+        frag12;
+      streamController['nextLoadPosition'] = end;
+      // Buffered media ends just short of the segment's playlist end
+      const bufferEnd = end - 0.004;
+      getMainFwdBufferInfo.returns({
+        len: bufferEnd - 3,
+        start: 3,
+        end: bufferEnd,
+        nextStart: undefined,
+        buffered: [{ start: 3, end: bufferEnd }],
+        bufferedIndex: 0,
+      });
+      updatePlaylist(
+        playlistWithSegment12 + firstPartOf13 + preloadHint('13.1.m4s'),
+      );
+
+      streamController['doTickIdle']();
+      expect(partsLoading.map((part) => part.relurl)).to.deep.equal([
+        '13.0.m4s',
+      ]);
+    });
+
+    it('loads the last part when buffered media runs past the declared part durations', function () {
+      updatePlaylist(
+        withOverrun(playlistThroughPart5Of11 + preloadHint('11.6.m4s')),
+      );
+      level
+        .details!.partList!.slice(0, 5)
+        .forEach((part) => setPartMedia(part, 1.002));
+      loadPart(5);
+      updatePlaylist(withOverrun(playlistWithFirstPartOf12));
+      bufferPart(5, 1.002);
+
+      streamController['doTickIdle']();
+      expect(partsLoading.map((part) => part.relurl)).to.deep.equal([
+        '11.6.m4s',
+      ]);
     });
   });
 
