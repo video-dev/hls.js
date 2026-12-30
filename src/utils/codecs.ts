@@ -121,7 +121,11 @@ export function videoCodecPreferenceValue(
 ): number {
   if (videoCodec) {
     const fourCC = videoCodec.substring(0, 4);
-    return sampleEntryCodesISO.video[fourCC];
+    // An unrecognised codec (e.g. a newer sample entry such as `vvc1`) is
+    // least preferred, like a missing one. Returning `undefined` here made
+    // the level sort comparator return NaN, which also skipped the bitrate
+    // comparison for that pair of levels.
+    return sampleEntryCodesISO.video[fourCC] ?? 2;
   }
   return 2;
 }
@@ -136,7 +140,9 @@ export function codecsSetSelectionPreferenceValue(codecSet: string): number {
     if (preferenceValue) {
       return (preferenceValue * 2 + num) / (num ? 3 : 2);
     }
-    return (sampleEntryCodesISO.audio[fourCC] + num) / (num ? 2 : 1);
+    // Unknown codecs fall back to the least-preferred value instead of
+    // `undefined`, which would poison the whole set's value with NaN.
+    return ((sampleEntryCodesISO.audio[fourCC] ?? 2) + num) / (num ? 2 : 1);
   }, 0);
 }
 

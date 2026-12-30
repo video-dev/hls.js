@@ -1,7 +1,9 @@
 import { expect } from 'chai';
 import {
+  codecsSetSelectionPreferenceValue,
   convertAVC1ToAVCOTI,
   fillInMissingAV01Params,
+  videoCodecPreferenceValue,
 } from '../../../src/utils/codecs';
 
 describe('codecs', function () {
@@ -89,6 +91,22 @@ describe('codecs', function () {
       );
       expect(fillInMissingAV01Params('avc1.4d001e')).to.equal('avc1.4d001e');
       expect(fillInMissingAV01Params('mp4a.40.2')).to.equal('mp4a.40.2');
+    });
+  });
+
+  describe('codec preference values', function () {
+    it('returns a finite, least-preferred value for an unknown video codec', function () {
+      expect(videoCodecPreferenceValue('vvc1.1.L120')).to.equal(2);
+      expect(videoCodecPreferenceValue('avc1.640028')).to.equal(1);
+      expect(videoCodecPreferenceValue(undefined)).to.equal(2);
+    });
+
+    it('returns a finite value for a codec set with an unknown codec', function () {
+      expect(codecsSetSelectionPreferenceValue('avc1,mp4a')).to.equal(1);
+      expect(codecsSetSelectionPreferenceValue('vvc1,mp4a')).to.equal(1.5);
+      expect(
+        Number.isFinite(codecsSetSelectionPreferenceValue('xxxx,yyyy')),
+      ).to.equal(true);
     });
   });
 });
