@@ -836,11 +836,10 @@ function createVariant(
     level.supplemental = {};
     setCodecs(supplementalCodecs, level.supplemental);
   }
-  if (!level.unknownCodecs?.length) {
-    levelsWithKnownCodecs.push(level);
-  }
   if (iframes) {
     level.iframes = true;
+  } else if (!level.unknownCodecs?.length) {
+    levelsWithKnownCodecs.push(level);
   }
   return level;
 }
