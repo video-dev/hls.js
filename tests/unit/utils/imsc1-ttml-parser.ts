@@ -50,6 +50,43 @@ function cuesFor(ttml: string): VTTCue[] {
 }
 
 describe('IMSC1 TTML parser', function () {
+  describe('referenced styles', function () {
+    function cueFor(pAttrs: string, regionStyle: string = ''): VTTCue {
+      return cuesFor(
+        `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling">` +
+          `<head><styling>` +
+          `<style xml:id="red" tts:color="red" tts:textAlign="start"/>` +
+          `<style xml:id="big" tts:fontSize="150%"/>` +
+          `<style xml:id="blue" tts:color="blue"/>` +
+          `</styling><layout><region xml:id="r" ${regionStyle}/></layout></head>` +
+          `<body><div><p begin="0s" end="1s" ${pAttrs}>Hello</p></div></body>` +
+          `</tt>`,
+      )[0];
+    }
+
+    it('applies every style listed in the style attribute', function () {
+      expect(cueFor('style="red big"')).to.include({
+        color: 'red',
+        fontSize: '150%',
+        textAlign: 'start',
+      });
+    });
+
+    it('lets a later style override an earlier one', function () {
+      expect(cueFor('style="red blue"')).to.include({
+        color: 'blue',
+        textAlign: 'start',
+      });
+    });
+
+    it('applies every style listed on the region', function () {
+      expect(cueFor('region="r"', 'style="red big"')).to.include({
+        color: 'red',
+        fontSize: '150%',
+      });
+    });
+  });
+
   it('reads a cue timed in seconds', function () {
     const cues = cuesFor(ttmlWith('1s', '3.5s'));
     expect(cues).to.have.lengthOf(1);
