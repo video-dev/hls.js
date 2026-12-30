@@ -5,6 +5,7 @@
 
 Below you can find the URL's to deployments for individual commits:
 
+- [`2655911e (1.7.6-0.canary.12166)`](https://github.com/video-dev/hls.js/commit/2655911e99e8298fc8a28688c9f08e57976c9149): [https://f12b8dcd.hls-js-dev.pages.dev/](https://f12b8dcd.hls-js-dev.pages.dev/)
 - [`ac159c67 (1.7.6-0.canary.12165)`](https://github.com/video-dev/hls.js/commit/ac159c678e517ee58498fae6176f84219e21eedc): [https://04ac3cef.hls-js-dev.pages.dev/](https://04ac3cef.hls-js-dev.pages.dev/)
 - [`f3250ed4 (1.7.6-0.canary.12164)`](https://github.com/video-dev/hls.js/commit/f3250ed4928c972e23340223ede00ee2c75f4893): [https://4409c500.hls-js-dev.pages.dev/](https://4409c500.hls-js-dev.pages.dev/)
 - [`e3263a2e (1.7.6-0.canary.12163)`](https://github.com/video-dev/hls.js/commit/e3263a2e1b78da66d46a0654606d89906998b0ea): [https://d11ff791.hls-js-dev.pages.dev/](https://d11ff791.hls-js-dev.pages.dev/)
@@ -104,6 +105,5 @@ Below you can find the URL's to deployments for individual commits:
 - [`e13700fd (1.7.4-0.canary.12028)`](https://github.com/video-dev/hls.js/commit/e13700fd6de2fea27cb8c50911d7e1f23b5c93ea): [https://7c084511.hls-js-dev.pages.dev/](https://7c084511.hls-js-dev.pages.dev/)
 - [`efaa547d (1.7.4-0.canary.12026)`](https://github.com/video-dev/hls.js/commit/efaa547d6abf2605e1d3962e8b33c909e2fcd69c): [https://89e0268b.hls-js-dev.pages.dev/](https://89e0268b.hls-js-dev.pages.dev/)
 - [`3ca40a0d (1.7.4-0.canary.12025)`](https://github.com/video-dev/hls.js/commit/3ca40a0d1f422dbbee6e2443d513e19535ca7066): [https://ffbc4964.hls-js-dev.pages.dev/](https://ffbc4964.hls-js-dev.pages.dev/)
-- [`ad71b445 (1.7.4-0.canary.12023)`](https://github.com/video-dev/hls.js/commit/ad71b44521d32361c3e31fd38fc4d689e8825259): [https://0881238c.hls-js-dev.pages.dev/](https://0881238c.hls-js-dev.pages.dev/)
 
 _Note for older deployments please check [deployments.txt](./deployments.txt)._
