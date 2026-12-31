@@ -471,14 +471,12 @@ export default class CMCDController implements ComponentAPI {
 
       const next = part ? this.getNextPart(part) : this.getNextFrag(frag);
 
-      if (next?.url && next.url !== frag.url) {
-        if (next.byteRange.length > 0) {
-          data.nor = [
-            toCmcdValue(next.url, {
-              r: `${next.byteRange[0]}-${next.byteRange[1]}`,
-            }),
-          ];
-        } else {
+      if (next?.url) {
+        const [start, end] = next.byteRange;
+        if (start !== undefined && end !== undefined) {
+          // `byteRange` end is exclusive, while CMCD follows the Range header
+          data.nor = [toCmcdValue(next.url, { r: `${start}-${end - 1}` })];
+        } else if (next.url !== frag.url) {
           data.nor = [next.url];
         }
       }
