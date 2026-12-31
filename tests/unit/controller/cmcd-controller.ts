@@ -214,6 +214,101 @@ describe('CMCDController', function () {
         expectField(url, `ot%3Dav`);
       });
 
+      describe('next range request', function () {
+        const byteRangePlaylist = `#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-MAP:URI="main.mp4",BYTERANGE="800@0"
+#EXTINF:2,
+#EXT-X-BYTERANGE:1000@800
+main.mp4
+#EXTINF:2,
+#EXT-X-BYTERANGE:2000@1800
+main.mp4
+#EXTINF:2,
+#EXT-X-BYTERANGE:500@0
+other.mp4
+#EXT-X-ENDLIST`;
+
+        const byteRangePartPlaylist = `#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-PART-INF:PART-TARGET=1
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=3
+#EXTINF:2,
+seg0.mp4
+#EXT-X-PART:DURATION=1,URI="seg1.mp4",BYTERANGE="300@0",INDEPENDENT=YES
+#EXT-X-PART:DURATION=1,URI="seg1.mp4",BYTERANGE="400@300"
+#EXTINF:2,
+seg1.mp4`;
+
+        const setupPlaylist = (
+          levelPlaylist: string,
+          cmcd: CMCDControllerConfig = {},
+        ) => {
+          setupEach(cmcd);
+          const details = M3U8Parser.parseLevelPlaylist(
+            levelPlaylist,
+            url,
+            0,
+            PlaylistLevelType.MAIN,
+            0,
+            null,
+          );
+          cmcdController.hls.levelController.levels[0].details = details;
+          return details;
+        };
+
+        it('is sent when the next segment is in the same file', function () {
+          const details = setupPlaylist(byteRangePlaylist);
+
+          const { url } = applyFragmentData(details.fragments[0]);
+
+          expectField(url, `nor%3D%22main.mp4%22`);
+          // Same bytes as the Range header of the next request
+          expectField(url, `nrr%3D%221800-3799%22`);
+        });
+
+        it('is sent when the next segment is in another file', function () {
+          const details = setupPlaylist(byteRangePlaylist);
+
+          const { url } = applyFragmentData(details.fragments[1]);
+
+          expectField(url, `nor%3D%22other.mp4%22`);
+          expectField(url, `nrr%3D%220-499%22`);
+        });
+
+        it('is sent as a parameter of nor in version 2', function () {
+          const details = setupPlaylist(byteRangePlaylist, { version: 2 });
+
+          const { url } = applyFragmentData(details.fragments[0]);
+
+          expect(decodeURIComponent(url)).to.include(
+            'nor=("main.mp4";r="1800-3799")',
+          );
+        });
+
+        it('is sent when the next part is in the same file', function () {
+          const details = setupPlaylist(byteRangePartPlaylist);
+          const part = details.partList![0];
+
+          const { url } = applyFragmentData(part.fragment, part);
+
+          expectField(url, `nor%3D%22seg1.mp4%22`);
+          expectField(url, `nrr%3D%22300-699%22`);
+        });
+
+        it('is omitted when the next segment is not a range request', function () {
+          const details = setupEach({});
+
+          const { url } = applyFragmentData(details.fragments[0]);
+
+          expectField(url, `nor%3D%2210903.m4s%22`);
+          expect(url).to.not.include('nrr');
+        });
+      });
+
       it('emits br/tb/bl for single-rendition main fragments where ot is undefined', function () {
         // Regression: single-rendition streams (e.g. muxed-fmp4 or mp3 audio-only with
         // no master playlist) carry no codec metadata on the variant, and the fragment
