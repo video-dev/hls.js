@@ -6,6 +6,13 @@ import { multivariantPlaylistWithRedundantFallbacks } from './level-controller';
 import { ErrorDetails, ErrorTypes } from '../../../src/errors';
 import { Events } from '../../../src/events';
 import Hls from '../../../src/hls';
+import {
+  Fragment,
+  type MediaFragment,
+  Part,
+} from '../../../src/loader/fragment';
+import { PlaylistLevelType } from '../../../src/types/loader';
+import { AttrList } from '../../../src/utils/attr-list';
 import type {
   ErrorData,
   FragLoadedData,
@@ -711,6 +718,61 @@ segment.mp4
           'Offset is outside the bounds of the DataView',
         ),
       );
+    });
+  });
+
+  describe('Gap Error Handling', function () {
+    const triggerGapError = (inPart: boolean): ErrorData => {
+      const frag = new Fragment(PlaylistLevelType.MAIN, '') as MediaFragment;
+      frag.level = hls.loadLevel;
+      frag.sn = 1;
+      const data: ErrorData = {
+        type: ErrorTypes.MEDIA_ERROR,
+        details: ErrorDetails.FRAG_GAP,
+        fatal: false,
+        error: new Error('GAP tag found'),
+        frag,
+      };
+      if (inPart) {
+        data.part = new Part(
+          new AttrList({ DURATION: '1', URI: '1.0.mp4' }),
+          frag,
+          '',
+          0,
+        );
+      }
+      hls.trigger(Events.ERROR, data);
+      return data;
+    };
+
+    beforeEach(function () {
+      hls.loadSource('multivariantPlaylist.m3u8');
+      server.respond();
+      expect(hls.levels).to.have.lengthOf.above(1);
+    });
+
+    it('does not resolve a part gap with a level switch when the manual level is preserved', function () {
+      hls.config.preserveManualLevelOnError = true;
+      hls.loadLevel = 1;
+      const { errorAction } = triggerGapError(true);
+      expect(errorAction?.nextAutoLevel).to.equal(undefined);
+      expect(errorAction?.resolved).to.not.equal(true);
+      expect(hls.loadLevel).to.equal(1);
+    });
+
+    it('resolves a fragment gap without retry delay when the manual level is preserved', function () {
+      hls.config.preserveManualLevelOnError = true;
+      hls.loadLevel = 1;
+      const { errorAction } = triggerGapError(false);
+      expect(errorAction?.resolved).to.equal(true);
+      expect(hls.autoLevelEnabled).to.equal(false);
+    });
+
+    it('resolves a part gap with a level switch in auto mode', function () {
+      hls.config.preserveManualLevelOnError = true;
+      const { errorAction } = triggerGapError(true);
+      expect(errorAction?.nextAutoLevel).to.not.equal(undefined);
+      expect(errorAction?.resolved).to.equal(true);
     });
   });
 

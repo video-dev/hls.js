@@ -440,6 +440,13 @@ export default class ErrorController
           ) {
             continue;
           }
+          if (
+            errorDetails === ErrorDetails.FRAG_GAP &&
+            data.part &&
+            !hls.autoLevelEnabled
+          ) {
+            continue;
+          }
           // Skip level switch if GAP tag is found in next level at same position
           if (
             errorDetails === ErrorDetails.FRAG_GAP &&

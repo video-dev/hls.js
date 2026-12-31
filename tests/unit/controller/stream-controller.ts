@@ -1325,7 +1325,7 @@ http://www.example.com/high.m3u8`;
       };
     };
     // Live playlist with two parts per segment, on level 0
-    const setLevelDetails = (count: number, live = true) => {
+    const setLevelDetails = (count: number, live = true, partCount = 2) => {
       const details = new LevelDetails('');
       details.live = live;
       details.startSN = 0;
@@ -1340,7 +1340,7 @@ http://www.example.com/high.m3u8`;
         frag.duration = 2;
         details.fragments.push(frag);
         let previous: Part | undefined;
-        for (let index = 0; index < 2; index++) {
+        for (let index = 0; index < partCount; index++) {
           previous = new Part(
             new AttrList({
               DURATION: '1',
@@ -1543,6 +1543,70 @@ http://www.example.com/high.m3u8`;
         refreshed,
       );
       expect(frag?.sn).to.equal(3);
+    });
+
+    const gapParts = (details: LevelDetails) =>
+      details.partList!.filter(({ gap }) => gap).map((part) => part.relurl);
+    const loadGapFragment = (details: LevelDetails, sn: number) => {
+      const frag = details.fragments[sn];
+      sinon.stub(hls, 'latestLevelDetails').get(() => details);
+      refuse(frag);
+      streamController['loadingParts'] = true;
+      streamController['config'].lowLatencyMode = true;
+      const gapError = new Promise((resolve) =>
+        hls.once(Events.ERROR, resolve),
+      );
+      streamController['loadFragment'](
+        frag,
+        streamController['levels']![0],
+        frag.start,
+      );
+      return gapError.then(() => gapParts(details));
+    };
+
+    it('skips every part of a refused fragment when the manual level is preserved', async function () {
+      loadManifest(`#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=500000
+http://www.example.com/low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=900000
+http://www.example.com/high.m3u8`);
+      hls.config.preserveManualLevelOnError = true;
+      hls.loadLevel = 0;
+      expect(await loadGapFragment(setLevelDetails(4), 2)).to.deep.equal([
+        '2.0.mp4',
+        '2.1.mp4',
+      ]);
+    });
+
+    it('skips parts one at a time in a fragment with a GAP=YES part', async function () {
+      loadManifest(`#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=500000
+http://www.example.com/low.m3u8`);
+      const details = setLevelDetails(4, true, 3);
+      details.partList![6].gap = true;
+      expect(await loadGapFragment(details, 2)).to.deep.equal([
+        '2.0.mp4',
+        '2.1.mp4',
+      ]);
+    });
+
+    it('skips only the part that fails to load', function () {
+      loadManifest(`#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=500000
+http://www.example.com/low.m3u8`);
+      const details = setLevelDetails(4);
+      sinon.stub(hls, 'latestLevelDetails').get(() => details);
+      const frag = (streamController['fragCurrent'] = details.fragments[2]);
+      hls.trigger(Events.ERROR, {
+        type: ErrorTypes.NETWORK_ERROR,
+        details: ErrorDetails.FRAG_LOAD_ERROR,
+        fatal: false,
+        error: new Error('HTTP Error 404'),
+        response: { url: '', data: undefined, code: 404 },
+        frag,
+        part: details.partList![4],
+      });
+      expect(gapParts(details)).to.deep.equal(['2.0.mp4']);
     });
 
     it('keeps the gap across a media detach', function () {
