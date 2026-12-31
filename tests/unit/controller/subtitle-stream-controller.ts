@@ -18,6 +18,7 @@ import {
 } from '../../../src/loader/fragment';
 import KeyLoader from '../../../src/loader/key-loader';
 import { LevelDetails } from '../../../src/loader/level-details';
+import M3U8Parser from '../../../src/loader/m3u8-parser';
 import { PlaylistLevelType } from '../../../src/types/loader';
 import { AttrList } from '../../../src/utils/attr-list';
 
@@ -195,6 +196,203 @@ describe('SubtitleStreamController', function () {
       });
       expect(subtitleStreamController.levels[0]).to.not.exist;
       expect(subtitleStreamController.setInterval).to.not.have.been.called;
+    });
+  });
+
+  describe('live subtitle playlist loaded before main playlist (#8271)', function () {
+    let subtitleDetails: LevelDetails;
+    let mainDetails: LevelDetails;
+    let updatedSpy: sinon.SinonSpy;
+    let tickImmediateSpy: sinon.SinonSpy;
+    let loadFragmentStub: sinon.SinonStub;
+
+    function parseLivePlaylist(
+      type: PlaylistLevelType,
+      segmentPrefix: string,
+      mediaSequence: number = 0,
+      discontinuitySequence: number = 0,
+    ): LevelDetails {
+      return M3U8Parser.parseLevelPlaylist(
+        `#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:${mediaSequence}\n#EXT-X-DISCONTINUITY-SEQUENCE:${discontinuitySequence}\n#EXTINF:4.0,\n${segmentPrefix}0.${type === PlaylistLevelType.SUBTITLE ? 'vtt' : 'ts'}\n#EXTINF:4.0,\n${segmentPrefix}1.${type === PlaylistLevelType.SUBTITLE ? 'vtt' : 'ts'}\n`,
+        'https://example.test/playlist.m3u8',
+        0,
+        type,
+        0,
+        null,
+      );
+    }
+
+    beforeEach(function () {
+      subtitleStreamController.levels = [
+        { id: 0, attrs: new AttrList({ 'GROUP-ID': 'subs' }) },
+      ];
+      subtitleStreamController.currentTrackId = 0;
+      updatedSpy = sinon.spy();
+      hls.on(Events.SUBTITLE_TRACK_UPDATED, updatedSpy);
+      tickImmediateSpy = sinon.spy(subtitleStreamController, 'tickImmediate');
+      loadFragmentStub = sinon.stub(subtitleStreamController, 'loadFragment');
+
+      mainDetails = parseLivePlaylist(PlaylistLevelType.MAIN, 'video');
+      subtitleDetails = parseLivePlaylist(PlaylistLevelType.SUBTITLE, 'sub');
+
+      hls.trigger(Events.SUBTITLE_TRACK_LOADED, {
+        id: 0,
+        groupId: 'subs',
+        details: subtitleDetails,
+        stats: { loading: { start: 0, first: 0, end: 0 } } as any,
+        networkDetails: null,
+        deliveryDirectives: null,
+        track: { id: 0, attrs: new AttrList({ 'GROUP-ID': 'subs' }) } as any,
+      });
+    });
+
+    it('replays the cached live subtitle playlist once usable main details arrive and triggers fragment loading', function () {
+      expect(updatedSpy).to.not.have.been.called;
+      expect(subtitleStreamController.levels[0].details).to.be.undefined;
+
+      // Failed delta update must not clear or replay the cached playlist
+      const failedDelta = new LevelDetails('');
+      failedDelta.live = true;
+      failedDelta.deltaUpdateFailed = true;
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: failedDelta,
+      } as any);
+      expect(updatedSpy).to.not.have.been.called;
+
+      // Valid main playlist arrives: cached subtitle playlist is aligned, applied, and ticked
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: mainDetails,
+      } as any);
+      expect(updatedSpy).to.have.been.calledOnce;
+      expect(subtitleStreamController.levels[0].details).to.equal(
+        subtitleDetails,
+      );
+      expect(tickImmediateSpy).to.have.been.calledOnce;
+
+      subtitleStreamController.doTick();
+      expect(loadFragmentStub).to.have.been.calledOnce;
+
+      // Subsequent LEVEL_LOADED must not replay the same cached playlist again
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: mainDetails,
+      } as any);
+      expect(updatedSpy).to.have.been.calledOnce;
+    });
+
+    it('waits until main details are no longer expired', function () {
+      const expiredMain = parseLivePlaylist(PlaylistLevelType.MAIN, 'video');
+      expiredMain.advancedDateTime = Date.now() - 60000;
+      expect(expiredMain.expired).to.be.true;
+
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: expiredMain,
+      } as any);
+      expect(updatedSpy).to.not.have.been.called;
+
+      const freshMain = parseLivePlaylist(PlaylistLevelType.MAIN, 'video');
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: freshMain,
+      } as any);
+      expect(updatedSpy).to.have.been.calledOnce;
+      expect(subtitleStreamController.levels[0].details).to.equal(
+        subtitleDetails,
+      );
+    });
+
+    it('waits until main details catch up when subtitle endCC exceeds main endCC', function () {
+      const aheadMain = parseLivePlaylist(
+        PlaylistLevelType.MAIN,
+        'video',
+        0,
+        0,
+      );
+      const aheadSub = parseLivePlaylist(
+        PlaylistLevelType.SUBTITLE,
+        'sub',
+        4,
+        1,
+      );
+
+      // Reset and load with main already present at CC 0 while subtitle is at CC 1
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: aheadMain,
+      } as any);
+      updatedSpy.resetHistory();
+
+      hls.trigger(Events.SUBTITLE_TRACK_LOADED, {
+        id: 0,
+        groupId: 'subs',
+        details: aheadSub,
+        stats: { loading: { start: 0, first: 0, end: 0 } } as any,
+        networkDetails: null,
+        deliveryDirectives: null,
+        track: { id: 0, attrs: new AttrList({ 'GROUP-ID': 'subs' }) } as any,
+      });
+      expect(updatedSpy).to.not.have.been.called;
+
+      const caughtUpMain = parseLivePlaylist(
+        PlaylistLevelType.MAIN,
+        'video',
+        4,
+        1,
+      );
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: caughtUpMain,
+      } as any);
+      expect(updatedSpy).to.have.been.calledOnce;
+      expect(subtitleStreamController.levels[0].details).to.equal(aheadSub);
+    });
+
+    it('discards cached live subtitle playlist on track switch', function () {
+      hls.trigger(Events.SUBTITLE_TRACK_SWITCH, { id: -1 });
+      hls.trigger(Events.SUBTITLE_TRACK_SWITCH, { id: 0 });
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: mainDetails,
+      } as any);
+      expect(updatedSpy).to.not.have.been.called;
+      expect(subtitleStreamController.levels[0].details).to.be.undefined;
+    });
+
+    it('discards cached live subtitle playlist on subtitle tracks update and manifest loading', function () {
+      hls.trigger(Events.SUBTITLE_TRACKS_UPDATED, {
+        subtitleTracks: [
+          {
+            id: 0,
+            name: 'English',
+            attrs: new AttrList({ 'GROUP-ID': 'subs-alt' }),
+          } as any,
+        ],
+      });
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: mainDetails,
+      } as any);
+      expect(updatedSpy).to.not.have.been.called;
+
+      // Reset mainDetails via onManifestLoading, re-cache, then trigger onManifestLoading again
+      subtitleStreamController.onManifestLoading();
+      subtitleStreamController.levels = [
+        { id: 0, attrs: new AttrList({ 'GROUP-ID': 'subs-alt' }) },
+      ];
+      hls.trigger(Events.SUBTITLE_TRACK_LOADED, {
+        id: 0,
+        groupId: 'subs-alt',
+        details: subtitleDetails,
+        stats: { loading: { start: 0, first: 0, end: 0 } } as any,
+        networkDetails: null,
+        deliveryDirectives: null,
+        track: {
+          id: 0,
+          attrs: new AttrList({ 'GROUP-ID': 'subs-alt' }),
+        } as any,
+      });
+      subtitleStreamController.onManifestLoading();
+      subtitleStreamController.levels = [
+        { id: 0, attrs: new AttrList({ 'GROUP-ID': 'subs-alt' }) },
+      ];
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: mainDetails,
+      } as any);
+      expect(updatedSpy).to.not.have.been.called;
     });
   });
 

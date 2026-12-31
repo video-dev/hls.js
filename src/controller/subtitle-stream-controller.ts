@@ -50,6 +50,7 @@ export class SubtitleStreamController
   private currentTrackId: number = -1;
   private tracksBuffered: Array<TimeRange[] | undefined> = [];
   private mainDetails: LevelDetails | null = null;
+  private cachedTrackLoadedData: TrackLoadedData | null = null;
 
   constructor(
     hls: Hls,
@@ -69,7 +70,7 @@ export class SubtitleStreamController
   protected onHandlerDestroying() {
     this.unregisterListeners();
     super.onHandlerDestroying();
-    this.mainDetails = null;
+    this.mainDetails = this.cachedTrackLoadedData = null;
   }
 
   protected registerListeners() {
@@ -109,7 +110,7 @@ export class SubtitleStreamController
 
   protected onManifestLoading() {
     super.onManifestLoading();
-    this.mainDetails = null;
+    this.mainDetails = this.cachedTrackLoadedData = null;
   }
 
   protected onMediaDetaching(
@@ -117,6 +118,7 @@ export class SubtitleStreamController
     data: MediaDetachingData,
   ) {
     this.tracksBuffered = [];
+    this.cachedTrackLoadedData = null;
     super.onMediaDetaching(event, data);
   }
 
@@ -125,6 +127,14 @@ export class SubtitleStreamController
       return;
     }
     this.mainDetails = data.details;
+    const cachedTrackLoadedData = this.cachedTrackLoadedData;
+    if (cachedTrackLoadedData) {
+      this.cachedTrackLoadedData = null;
+      this.onSubtitleTrackLoaded(
+        Events.SUBTITLE_TRACK_LOADED,
+        cachedTrackLoadedData,
+      );
+    }
   }
 
   private onSubtitleFragProcessed(
@@ -230,6 +240,7 @@ export class SubtitleStreamController
     event: Events.SUBTITLE_TRACKS_UPDATED,
     { subtitleTracks }: SubtitleTracksUpdatedData,
   ) {
+    this.cachedTrackLoadedData = null;
     if (this.levels && subtitleOptionsIdentical(this.levels, subtitleTracks)) {
       this.levels = subtitleTracks.map(
         (mediaPlaylist) => new Level(mediaPlaylist),
@@ -253,6 +264,7 @@ export class SubtitleStreamController
     event: Events.SUBTITLE_TRACK_SWITCH,
     data: TrackSwitchedData,
   ) {
+    this.cachedTrackLoadedData = null;
     this.currentTrackId = data.id;
 
     this.abortCurrentFrag();
@@ -305,10 +317,20 @@ export class SubtitleStreamController
       if (newDetails.deltaUpdateFailed) {
         return;
       }
-      if (!mainDetails) {
-        this.startFragRequested = false;
+      if (
+        !mainDetails ||
+        newDetails.endCC > mainDetails.endCC ||
+        mainDetails.expired
+      ) {
+        if (trackId === currentTrackId) {
+          this.cachedTrackLoadedData = data;
+        }
+        if (!mainDetails) {
+          this.startFragRequested = false;
+        }
         return;
       }
+      this.cachedTrackLoadedData = null;
       if (track.details) {
         sliding = this.alignPlaylists(
           newDetails,
