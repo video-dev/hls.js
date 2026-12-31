@@ -198,6 +198,9 @@ class HevcVideoParser extends BaseVideoParser {
       if (VideoSample && push) {
         const units = VideoSample.units;
         units.push(unit);
+        this.skippedUnit = null;
+      } else {
+        this.skippedUnit = unit;
       }
     });
     // if last PES packet, push samples
