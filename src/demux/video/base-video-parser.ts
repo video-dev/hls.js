@@ -16,6 +16,8 @@ const NAL_UNIT_TYPE_PENDING = -1;
 
 abstract class BaseVideoParser {
   protected VideoSample: ParsedVideoSample | null = null;
+  // Last parsed NAL unit, when it was not added to a sample
+  protected skippedUnit: VideoSampleUnit | null = null;
 
   protected createVideoSample(
     key: boolean,
@@ -35,6 +37,10 @@ abstract class BaseVideoParser {
   protected getLastNalUnit(
     samples: VideoSample[],
   ): VideoSampleUnit | undefined {
+    // The rest of a skipped unit must not end up in the unit before it.
+    if (this.skippedUnit) {
+      return this.skippedUnit;
+    }
     let VideoSample = this.VideoSample;
     let lastUnit: VideoSampleUnit | undefined;
     // try to fallback to previous sample if current one is empty
