@@ -1498,15 +1498,19 @@ parameter should be a boolean
 
 (default: `true`)
 
-whether or not to enable CEA-708 captions
+whether or not to enable CEA-608 and CEA-708 captions
 
 parameter should be a boolean
+
+CEA-608 channels get a text track when the stream has captions for them. CEA-708 services are decoded when the Multivariant Playlist declares them with an `EXT-X-MEDIA` tag of `TYPE=CLOSED-CAPTIONS` that has an `INSTREAM-ID` of `SERVICE1` to `SERVICE63`. The text track gets its label and language from that tag.
+
+`SERVICE1` to `SERVICE4` use the text tracks 1 to 4 below. If the CEA-608 channel of the same number is declared as well, or if the number of the service is higher, the service gets a text track of its own. Fonts, colors and window effects of CEA-708 are not supported.
 
 ### `captionsTextTrack1Label`
 
 (default: `English`)
 
-Label for the text track generated for CEA-708 captions track 1. This is how it will appear in the browser's native menu for subtitles and captions.
+Label for the text track generated for captions track 1 (CEA-608 channel `CC1` or CEA-708 service `SERVICE1`). This is how it will appear in the browser's native menu for subtitles and captions.
 
 parameter should be a string
 
@@ -1514,7 +1518,7 @@ parameter should be a string
 
 (default: `en`)
 
-RFC 3066 language code for the text track generated for CEA-708 captions track 1.
+RFC 3066 language code for the text track generated for captions track 1 (CEA-608 channel `CC1` or CEA-708 service `SERVICE1`).
 
 parameter should be a string
 
@@ -1522,7 +1526,7 @@ parameter should be a string
 
 (default: `Spanish`)
 
-Label for the text track generated for CEA-708 captions track 2. This is how it will appear in the browser's native menu for subtitles and captions.
+Label for the text track generated for captions track 2 (CEA-608 channel `CC2` or CEA-708 service `SERVICE2`). This is how it will appear in the browser's native menu for subtitles and captions.
 
 parameter should be a string
 
@@ -1530,7 +1534,7 @@ parameter should be a string
 
 (default: `es`)
 
-RFC 3066 language code for the text track generated for CEA-708 captions track 2.
+RFC 3066 language code for the text track generated for captions track 2 (CEA-608 channel `CC2` or CEA-708 service `SERVICE2`).
 
 parameter should be a string
 
@@ -1538,7 +1542,7 @@ parameter should be a string
 
 (default: `Unknown CC`)
 
-Label for the text track generated for CEA-708 captions track 3. This is how it will appear in the browser's native menu for subtitles and captions.
+Label for the text track generated for captions track 3 (CEA-608 channel `CC3` or CEA-708 service `SERVICE3`). This is how it will appear in the browser's native menu for subtitles and captions.
 
 parameter should be a string
 
@@ -1546,7 +1550,7 @@ parameter should be a string
 
 (default: ``)
 
-RFC 3066 language code for the text track generated for CEA-708 captions track 3.
+RFC 3066 language code for the text track generated for captions track 3 (CEA-608 channel `CC3` or CEA-708 service `SERVICE3`).
 
 parameter should be a string
 
@@ -1554,7 +1558,7 @@ parameter should be a string
 
 (default: `Unknown CC`)
 
-Label for the text track generated for CEA-708 captions track 4. This is how it will appear in the browser's native menu for subtitles and captions.
+Label for the text track generated for captions track 4 (CEA-608 channel `CC4` or CEA-708 service `SERVICE4`). This is how it will appear in the browser's native menu for subtitles and captions.
 
 parameter should be a string
 
@@ -1562,7 +1566,7 @@ parameter should be a string
 
 (default: ``)
 
-RFC 3066 language code for the text track generated for CEA-708 captions track 4.
+RFC 3066 language code for the text track generated for captions track 4 (CEA-608 channel `CC4` or CEA-708 service `SERVICE4`).
 
 parameter should be a string
 

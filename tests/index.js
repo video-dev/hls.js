@@ -48,6 +48,7 @@ import './unit/utils/attr-list';
 import './unit/utils/binary-search';
 import './unit/utils/buffer-helper';
 import './unit/utils/cea-608-parser';
+import './unit/utils/cea-708-parser';
 import './unit/utils/codecs';
 import './unit/utils/date-time';
 import './unit/utils/error-helper';
