@@ -150,12 +150,17 @@ class AvcVideoParser extends BaseVideoParser {
           break;
         }
         // PPS
-        case 8:
+        case 8: {
           push = true;
-
-          track.pps = [unit.data];
-
+          // Keep one PPS per pic_parameter_set_id, not just the last one seen:
+          // a stream may switch between several PPS from one slice to the next,
+          // and a slice whose PPS is missing from avcC fails to decode.
+          const ppsId = this.readPPSId(unit.data);
+          track.pps = (track.pps || [])
+            .filter((pps) => this.readPPSId(pps) !== ppsId)
+            .concat([unit.data]);
           break;
+        }
         // AUD
         case 9:
           push = true;
@@ -204,6 +209,14 @@ class AvcVideoParser extends BaseVideoParser {
     // discard first_mb_in_slice
     eg.readUEG();
     // return slice_type
+    return eg.readUEG();
+  }
+
+  readPPSId(pps: Uint8Array): number {
+    const eg = new ExpGolomb(pps);
+    // skip NALu type
+    eg.readUByte();
+    // return pic_parameter_set_id
     return eg.readUEG();
   }
 
