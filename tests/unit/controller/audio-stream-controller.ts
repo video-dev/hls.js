@@ -11,7 +11,7 @@ import { FragmentTracker } from '../../../src/controller/fragment-tracker';
 import { ErrorDetails, ErrorTypes } from '../../../src/errors';
 import { Events } from '../../../src/events';
 import Hls from '../../../src/hls';
-import { Fragment } from '../../../src/loader/fragment';
+import { Fragment, Part } from '../../../src/loader/fragment';
 import KeyLoader from '../../../src/loader/key-loader';
 import { LevelDetails } from '../../../src/loader/level-details';
 import { LoadStats } from '../../../src/loader/load-stats';
@@ -678,6 +678,63 @@ describe('AudioStreamController', function () {
       frag.level = 0;
       (audioStreamController as any).onError(Events.ERROR, resetError(frag));
       expect(frag.gap).to.not.equal(true);
+    });
+
+    it('does not load a refused audio fragment whole after a seek removed its gap', async function () {
+      const details = new LevelDetails('');
+      details.live = true;
+      details.startSN = 0;
+      details.endSN = 3;
+      details.partList = [];
+      for (let sn = 0; sn < 4; sn++) {
+        const frag = new Fragment(PlaylistLevelType.AUDIO, '') as MediaFragment;
+        frag.sn = sn;
+        frag.level = 0;
+        frag.relurl = `${sn}.mp4`;
+        frag.setStart(sn * 2);
+        frag.duration = 2;
+        details.fragments.push(frag);
+        let previous: Part | undefined;
+        for (let index = 0; index < 2; index++) {
+          previous = new Part(
+            new AttrList({ DURATION: '1', URI: `${sn}.${index}.mp4` }),
+            frag,
+            '',
+            index,
+            previous,
+          );
+          details.partList.push(previous);
+        }
+      }
+      const controller = audioStreamController as any;
+      tracks[0].details = details;
+      controller.levels = tracks;
+      controller.config.lowLatencyMode = true;
+      controller.initPTS[0] = { baseTime: 0, timescale: 1, trackId: 0 };
+      sandbox.stub(hls, 'latestLevelDetails').get(() => details);
+      const loadWhole = sandbox
+        .stub(controller.fragmentLoader, 'load')
+        .returns(new Promise(() => {}));
+      const frag = details.fragments[2];
+      const load = () => {
+        controller.loadingParts = true;
+        controller.loadFragment(frag, tracks[0], frag.start);
+      };
+
+      controller.onError(Events.ERROR, resetError(frag));
+      const gapError = new Promise((resolve) =>
+        hls.once(Events.ERROR, resolve),
+      );
+      load();
+      await gapError;
+      fragmentTracker.removeFragmentsInRange(
+        frag.start,
+        Infinity,
+        PlaylistLevelType.AUDIO,
+        true,
+      );
+      load();
+      expect(loadWhole).to.have.not.been.called;
     });
   });
 
