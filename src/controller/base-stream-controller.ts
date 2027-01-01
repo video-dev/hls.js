@@ -2215,6 +2215,18 @@ export default class BaseStreamController
     ) {
       this.resetFragmentErrors(filterType);
       if (part) {
+        const fragParts = this.levels[frag.level].details?.partList?.filter(
+          ({ fragment }) => fragment.sn === frag.sn,
+        );
+        if (
+          gapTagEncountered &&
+          filterType === PlaylistLevelType.MAIN &&
+          fragParts?.every(({ gap }) => !gap)
+        ) {
+          fragParts.forEach((fragPart) => {
+            fragPart.gap = true;
+          });
+        }
         part.gap = true;
       } else {
         this.treatAsGap(frag);
