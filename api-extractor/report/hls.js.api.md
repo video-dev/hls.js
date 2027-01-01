@@ -1288,6 +1288,10 @@ export interface ElementaryStreamInfo {
     startDTS: number;
     // (undocumented)
     startPTS: number;
+    // (undocumented)
+    videoEndPTS?: number;
+    // (undocumented)
+    videoStartPTS?: number;
 }
 
 // Warning: (ae-missing-release-tag) "ElementaryStreams" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -2013,7 +2017,7 @@ export class Fragment extends BaseSegment {
     // (undocumented)
     setDuration(value: number): void;
     // (undocumented)
-    setElementaryStreamInfo(type: ElementaryStreamTypes, startPTS: number, endPTS: number, startDTS: number, endDTS: number, partial?: boolean): void;
+    setElementaryStreamInfo(type: ElementaryStreamTypes, startPTS: number, endPTS: number, startDTS: number, endDTS: number, partial?: boolean, videoStartPTS?: number, videoEndPTS?: number): void;
     // (undocumented)
     setKeyFormat(keyFormat: KeySystemFormats): void;
     // (undocumented)
@@ -4830,6 +4834,10 @@ export interface RemuxedTrack {
     transferredData2?: ArrayBuffer;
     // (undocumented)
     type: SourceBufferName;
+    // (undocumented)
+    videoEndPTS?: number;
+    // (undocumented)
+    videoStartPTS?: number;
 }
 
 // Warning: (ae-missing-release-tag) "RemuxedUserdata" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)

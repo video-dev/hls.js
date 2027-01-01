@@ -714,6 +714,55 @@ describe('FragmentTracker', function () {
       expect(flushes[0].endOffset).to.equal(Infinity);
       expect(fragmentTracker.getState(next)).to.equal(FragmentState.NOT_LOADED);
     });
+
+    // Timing taken from a muxed fMP4 stream where each segment's audio starts
+    // ~0.07s before its video, so audio sets the fragment's startPTS/endPTS.
+    // sn 140 is buffered first, then sn 139 is appended in front of it (seek back).
+    it('flushes the forward audiovideo buffer when the video of the next muxed fragment overlaps the appended video end', function () {
+      const next = createMockMuxedFragment(
+        140,
+        [841.772, 852.204],
+        [841.84, 852.269],
+      );
+      bufferMuxedFragment(hls, next, [{ startPTS: 841.772, endPTS: 852.204 }]);
+
+      const appended = createMockMuxedFragment(
+        139,
+        [837.463, 841.772],
+        [837.544, 841.841],
+      );
+      // Chrome reports one contiguous range after evicting the GOP of sn 140
+      bufferMuxedFragment(hls, appended, [
+        { startPTS: 837.463, endPTS: 852.204 },
+      ]);
+
+      expect(flushes).to.have.lengthOf(1);
+      expect(flushes[0].type).to.equal('audiovideo');
+      expect(flushes[0].startOffset).to.be.closeTo(841.845, 0.000001);
+      expect(flushes[0].endOffset).to.equal(Infinity);
+      expect(fragmentTracker.getState(next)).to.equal(FragmentState.NOT_LOADED);
+    });
+
+    it('does not flush when only audio of the next muxed fragment starts before the appended video end', function () {
+      const next = createMockMuxedFragment(
+        140,
+        [841.772, 852.204],
+        [841.841, 852.269],
+      );
+      bufferMuxedFragment(hls, next, [{ startPTS: 841.772, endPTS: 852.204 }]);
+
+      const appended = createMockMuxedFragment(
+        139,
+        [837.463, 841.772],
+        [837.544, 841.841],
+      );
+      bufferMuxedFragment(hls, appended, [
+        { startPTS: 837.463, endPTS: 852.204 },
+      ]);
+
+      expect(flushes).to.have.lengthOf(0);
+      expect(fragmentTracker.getState(next)).to.equal(FragmentState.OK);
+    });
   });
 
   describe('getQuotaEviction', function () {
@@ -1145,6 +1194,43 @@ function createMockAVFragment(
   );
   frag.relurl = 'not-frag-hint';
   return frag;
+}
+
+// Muxed fragment in a single audiovideo SourceBuffer, with audio setting its startPTS/endPTS
+function createMockMuxedFragment(
+  sn: number,
+  audio: [number, number],
+  video: [number, number],
+): MediaFragment {
+  const frag = createMockFragment(
+    {
+      startPTS: audio[0],
+      endPTS: audio[1],
+      sn,
+      level: 0,
+      type: PlaylistLevelType.MAIN,
+    },
+    [],
+  ) as MediaFragment;
+  frag.setElementaryStreamInfo(
+    ElementaryStreamTypes.AUDIOVIDEO,
+    audio[0],
+    audio[1],
+    audio[0],
+    audio[1],
+    false,
+    video[0],
+    video[1],
+  );
+  return frag;
+}
+
+function bufferMuxedFragment(
+  hls: Hls,
+  frag: MediaFragment,
+  buffered: PtsTimeRanges,
+) {
+  bufferQuotaFragment(hls, frag, { audiovideo: createMockBuffer(buffered) });
 }
 
 function triggerFragLoaded(hls: Hls, fragment: Fragment) {

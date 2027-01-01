@@ -53,6 +53,9 @@ export interface RemuxedTrack {
   independent?: boolean;
   firstKeyFrame?: number;
   firstKeyFramePTS?: number;
+  // Presentation range of the video track in muxed (audiovideo) fragments, where startPTS and endPTS can be those of audio
+  videoStartPTS?: number;
+  videoEndPTS?: number;
   nb: number;
   transferredData1?: ArrayBuffer;
   transferredData2?: ArrayBuffer;
