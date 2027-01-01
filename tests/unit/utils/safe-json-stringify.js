@@ -13,6 +13,25 @@ describe('Stringify', function () {
     expect(stringified).to.equal(JSON.stringify(originalObject));
   });
 
+  it('should keep a shared (non-circular) reference', function () {
+    const shared = { x: 1 };
+
+    expect(stringify({ a: shared, b: shared })).to.equal(
+      JSON.stringify({ a: { x: 1 }, b: { x: 1 } }),
+    );
+    expect(stringify([shared, shared])).to.equal(
+      JSON.stringify([{ x: 1 }, { x: 1 }]),
+    );
+  });
+
+  it('should call the custom replacer with the holder as this', function () {
+    const stringified = stringify({ a: { v: 1 } }, function (k, v) {
+      return k === 'v' ? this.v + 1 : v;
+    });
+
+    expect(stringified).to.equal(JSON.stringify({ a: { v: 2 } }));
+  });
+
   it('should use the optional custom replacer', function () {
     const stringified = stringify(
       {
