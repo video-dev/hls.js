@@ -1,5 +1,6 @@
 import 'promise-polyfill/src/polyfill';
 import './unit/hls';
+import './unit/is-supported';
 import './unit/events';
 import './e2e/cmcd';
 import './unit/controller/abr-controller';

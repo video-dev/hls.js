@@ -1,7 +1,9 @@
 import { expect } from 'chai';
 import {
+  areCodecsMediaSourceSupported,
   convertAVC1ToAVCOTI,
   fillInMissingAV01Params,
+  getM2TSSupportedAudioTypes,
 } from '../../../src/utils/codecs';
 
 describe('codecs', function () {
@@ -89,6 +91,77 @@ describe('codecs', function () {
       );
       expect(fillInMissingAV01Params('avc1.4d001e')).to.equal('avc1.4d001e');
       expect(fillInMissingAV01Params('mp4a.40.2')).to.equal('mp4a.40.2');
+    });
+  });
+
+  describe('MediaSource isTypeSupported error handling', function () {
+    let originalMediaSource: PropertyDescriptor | undefined;
+    let originalManagedMediaSource: PropertyDescriptor | undefined;
+
+    beforeEach(function () {
+      originalMediaSource = Object.getOwnPropertyDescriptor(
+        self,
+        'MediaSource',
+      );
+      originalManagedMediaSource = Object.getOwnPropertyDescriptor(
+        self,
+        'ManagedMediaSource',
+      );
+    });
+
+    afterEach(function () {
+      if (originalMediaSource) {
+        Object.defineProperty(self, 'MediaSource', originalMediaSource);
+      } else {
+        delete (self as any).MediaSource;
+      }
+      if (originalManagedMediaSource) {
+        Object.defineProperty(
+          self,
+          'ManagedMediaSource',
+          originalManagedMediaSource,
+        );
+      } else {
+        delete (self as any).ManagedMediaSource;
+      }
+    });
+
+    it('returns false when MediaSource.isTypeSupported throws', function () {
+      Object.defineProperty(self, 'MediaSource', {
+        value: {
+          isTypeSupported() {
+            throw new TypeError('Not enough arguments');
+          },
+        },
+        writable: true,
+        configurable: true,
+      });
+
+      expect(areCodecsMediaSourceSupported('avc1.42E01E', 'video')).to.equal(
+        false,
+      );
+      expect(getM2TSSupportedAudioTypes(false)).to.deep.equal({
+        mpeg: false,
+        mp3: false,
+        ac3: false,
+      });
+    });
+
+    it('returns false when MediaSource.isTypeSupported is missing', function () {
+      Object.defineProperty(self, 'MediaSource', {
+        value: {},
+        writable: true,
+        configurable: true,
+      });
+
+      expect(areCodecsMediaSourceSupported('avc1.42E01E', 'video')).to.equal(
+        false,
+      );
+      expect(getM2TSSupportedAudioTypes(false)).to.deep.equal({
+        mpeg: false,
+        mp3: false,
+        ac3: false,
+      });
     });
   });
 });
