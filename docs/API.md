@@ -157,6 +157,7 @@ See [API Reference](https://hlsjs-dev.video-dev.org/api-docs/) for a complete li
   - [`primarySessionId`](#primarysessionid)
   - [`iframeCacheLimit`](#iframecachelimit)
   - [`useMediaCapabilities`](#usemediacapabilities)
+  - [`useSpatialRenderingCapabilities`](#usespatialrenderingcapabilities)
 - [Video Binding/Unbinding API](#video-bindingunbinding-api)
   - [`hls.attachMedia(HTMLMediaElement | MediaAttachingData)`](#hlsattachmediahtmlmediaelement--mediaattachingdata)
   - [`hls.detachMedia()`](#hlsdetachmedia)
@@ -2025,6 +2026,16 @@ Video I-Frame players (`hls.createIFramePlayer()`) cache loaded fragment data so
 (default value is `true` except in the light build or custom builds with setting the **USE_MEDIA_CAPABILITIES** flag to `false`.)
 
 - get/set: Whether the MediaCapabilities API is used for level, track, and switch filtering. When enabled, HLS.js uses `navigator.mediaCapabilities.decodingInfo()` to determine if a level or track is supported before selection. Some devices may incorrectly report MediaCapabilities, leading to levels/tracks being filtered out that the device actually supports. Whether or not tracks are filtered automatically using this feature, you can manually remove unsupported levels using `hls.removeLevel(levelIndex)` after the manifest is parsed.
+
+### `useSpatialRenderingCapabilities`
+
+(default value is `false`.)
+
+- get/set: Whether the MediaCapabilities decoding info query sets `spatialRendering` for spatial audio tracks (those whose `CHANNELS` attribute includes `JOC` or `IMS`).
+  - When disabled (default), spatial tracks are queried as ordinary multichannel audio, so levels are not filtered on whether the device can render spatial audio. Streams that are backward compatible (for example DD+JOC, which a DD+ decoder can play as 5.1) keep playing as before.
+  - When enabled, spatial tracks are queried with `spatialRendering`. A device that decodes the audio but does not report spatial rendering support may have those levels filtered out.
+  - Level selection only runs these queries when `useMediaCapabilities` is also enabled. `hls.getMediaDecodingInfo()` runs the query whatever the value of `useMediaCapabilities`, so this option still applies to it.
+  - Use this option only when your service requires spatial rendering to be checked before selection. Until a manifest signal for this exists, enabling it applies the check to every spatial track in the stream.
 
 ## Video Binding/Unbinding API
 

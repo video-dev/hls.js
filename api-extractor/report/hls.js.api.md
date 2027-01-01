@@ -2545,6 +2545,7 @@ export type HlsConfig = {
     loggerId?: string;
     assetPlayerId?: string;
     useMediaCapabilities: boolean;
+    useSpatialRenderingCapabilities: boolean;
     streamController: typeof StreamController;
     abrController: typeof AbrController;
     bufferController?: typeof BufferController;
