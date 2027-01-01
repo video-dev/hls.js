@@ -735,34 +735,23 @@ function loadSelectedStream() {
   hls.on(Hls.Events.ERROR, function (eventName, data) {
     console.warn('Error event:', data);
     switch (data.details) {
-      case Hls.ErrorDetails.MANIFEST_LOAD_ERROR:
-        try {
-          $('#errorOut').html(
-            'Cannot load <a href="' +
-              data.context.url +
-              '">' +
-              url +
-              '</a><br>HTTP response code:' +
-              data.response.code +
-              ' <br>' +
-              data.response.text
-          );
-          if (data.response.code === 0) {
-            $('#errorOut').append(
-              'This might be a CORS issue, consider installing <a href="https://chrome.google.com/webstore/detail/allow-control-allow-origi/nlfbmbojpeacfghkpbjhddihlkkiljbi">Allow-Control-Allow-Origin</a> Chrome Extension'
-            );
-          }
-        } catch (err) {
-          $('#errorOut').html(
-            'Cannot load <a href="' +
-              data.context.url +
-              '">' +
-              url +
-              '</a><br>Response body: ' +
-              data.response.text
-          );
+      case Hls.ErrorDetails.MANIFEST_LOAD_ERROR: {
+        const code = (data.response && data.response.code) || 0;
+        const response = (data.response && data.response.text) || '';
+        let message =
+          'Cannot load ' +
+          url +
+          '\nHTTP response code:' +
+          code +
+          ' \n' +
+          response;
+        if (code === 0) {
+          message +=
+            '\nThis might be a CORS issue. Make sure the HLS server returns the appopriate CORS headers (or use a temporary workaround for local testing).';
         }
+        $('#errorOut').text(message);
         break;
+      }
       case Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT:
         logError('Timeout while loading manifest');
         break;
