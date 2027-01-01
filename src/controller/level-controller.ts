@@ -144,10 +144,12 @@ export default class LevelController extends BasePlaylistController {
         'HDCP-LEVEL': HDCP,
         'PATHWAY-ID': PATHWAY,
         RESOLUTION,
+        SCORE,
         'VIDEO-RANGE': VIDEO_RANGE,
       } = attributes;
       const contentSteeringPrefix = `${PATHWAY || '.'}-`;
-      const levelKey = `${contentSteeringPrefix}${levelParsed.bitrate}-${RESOLUTION}-${FRAMERATE}-${CODECS}-${VIDEO_RANGE}-${HDCP}`;
+      // SCORE is part of the key so that variants differing only by SCORE (e.g. the same video with different audio groups) are kept as separate levels
+      const levelKey = `${contentSteeringPrefix}${levelParsed.bitrate}-${RESOLUTION}-${FRAMERATE}-${CODECS}-${VIDEO_RANGE}-${HDCP}-${SCORE}`;
 
       if (!redundantSet[levelKey]) {
         const level = this.createLevel(levelParsed);
