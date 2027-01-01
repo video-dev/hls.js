@@ -1430,7 +1430,8 @@ export default class InterstitialsController
           scheduleIndex: index,
         });
       }
-      if (!interstitial.assetListLoaded) {
+      const skipAssets = interstitial.playoutLimit === 0;
+      if (!skipAssets && !interstitial.assetListLoaded) {
         // Waiting at end of primary content segment
         // Expect setSchedulePosition to be called again once ASSET-LIST is loaded
         this.log(`Waiting for ASSET-LIST to complete loading ${interstitial}`);
@@ -1449,6 +1450,19 @@ export default class InterstitialsController
       // Update schedule and asset list position now that it can start
       this.waitingItem = this.endedItem = null;
       this.playingItem = scheduledItem;
+
+      if (skipAssets) {
+        // The primary media stays attached. Apply the offset before advancing the schedule.
+        const resumeTime = interstitial.resumeTime;
+        if (
+          resumeTime > media.currentTime ||
+          interstitial.resumptionOffset < 0
+        ) {
+          media.currentTime = resumeTime;
+        }
+        this.advanceAfterAssetEnded(interstitial, index, 0);
+        return;
+      }
 
       // If asset-list is empty or missing asset index, advance to next item
       const assetItem = interstitial.assetList[assetListIndex] as
@@ -2362,6 +2376,9 @@ Schedule: ${scheduleItems.map((seg) => segmentToString(seg))} pos: ${this.timeli
     interstitial: InterstitialEvent,
     assetListIndex: number,
   ): HlsAssetPlayer | null {
+    if (interstitial.playoutLimit === 0) {
+      return null;
+    }
     const uri = interstitial.assetUrl;
     const assetListLength = interstitial.assetList.length;
     const neverLoaded = assetListLength === 0 && !interstitial.assetListLoader;

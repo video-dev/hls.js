@@ -1342,6 +1342,54 @@ fileSequence3.mp4
       );
     });
 
+    [
+      { source: 'X-ASSET-URI', offset: undefined, resume: 5 },
+      { source: 'X-ASSET-LIST', offset: 5, resume: 10 },
+      { source: 'X-ASSET-URI', offset: -2, resume: 3 },
+      { source: 'X-ASSET-LIST', offset: 10, resume: 15 },
+    ].forEach(({ source, offset, resume }) => {
+      it(`should skip ${source} with X-PLAYOUT-LIMIT=0 and resume at ${resume}s`, function () {
+        const media = attachMediaToHls();
+        media.duration = 15;
+        const attr = offset === undefined ? '' : `,X-RESUME-OFFSET=${offset}`;
+        const details = setLoadedLevelDetails(`#EXTM3U
+#EXT-X-TARGETDURATION:5
+#EXT-X-VERSION:7
+#EXT-X-PROGRAM-DATE-TIME:2024-02-23T15:00:00.000Z
+#EXT-X-DATERANGE:ID="mid",CLASS="com.apple.hls.interstitial",START-DATE="2024-02-23T15:00:05.000Z",DURATION=5,${source}="https://example.com/ad",X-PLAYOUT-LIMIT=0${attr}
+#EXTINF:5,
+first.ts
+#EXTINF:5,
+second.ts
+#EXTINF:5,
+third.ts
+#EXT-X-ENDLIST`);
+        media.__timeUpdate(5);
+
+        const manager = interstitialsController.interstitialsManager;
+        const calls = getTriggerCalls();
+        expect(calls).not.to.include(Events.ASSET_LIST_LOADING);
+        expect(calls).not.to.include(Events.INTERSTITIAL_ASSET_PLAYER_CREATED);
+        expect(calls).not.to.include(Events.INTERSTITIAL_ASSET_STARTED);
+        expect(calls).to.include(Events.INTERSTITIAL_ENDED);
+        expect(media.currentTime).to.equal(resume);
+        expect(manager?.primary.currentTime).to.equal(resume);
+        if (resume === media.duration) {
+          // No following schedule item. The final primary fragment must still load for EOS.
+          sandbox.stub(hls, 'interstitialsManager').get(() => manager);
+          const last = details.fragments[2];
+          expect(
+            // eslint-disable-next-line dot-notation -- protected stream controller method
+            hls.streamController['getNextFragment'](last.start, details),
+          ).to.equal(last);
+        } else {
+          expect(calls).to.include(Events.INTERSTITIALS_PRIMARY_RESUMED);
+          expect(manager?.playingIndex).to.equal(2);
+          expect(manager?.bufferingIndex).to.equal(2);
+        }
+      });
+    });
+
     it('should not schedule an asset that starts at the playout limit', function () {
       const playlist = `#EXTM3U
 #EXT-X-TARGETDURATION:10
