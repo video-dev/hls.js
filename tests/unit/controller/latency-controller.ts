@@ -317,6 +317,45 @@ describe('LatencyController', function () {
       expect(media.playbackRate).to.be.within(1.9, 2);
     });
 
+    it('keeps a playbackRate set by the user when far from the live edge', function () {
+      levelDetails.edge = 60;
+      mockTimeRanges = [[0, 60]];
+      levelDetails.holdBack = 6;
+      media.currentTime = 10;
+      media.playbackRate = 1.5;
+      media.currentTime = 11;
+      expect(media.playbackRate).to.equal(1.5);
+      media.playbackRate = 0.5;
+      media.currentTime = 12;
+      expect(media.playbackRate).to.equal(0.5);
+    });
+
+    it('resets its own playbackRate once after seeking away from the live edge', function () {
+      levelDetails.edge = 60;
+      mockTimeRanges = [[0, 60]];
+      levelDetails.holdBack = 6;
+      media.currentTime = 50;
+      const catchUpRate = media.playbackRate;
+      expect(catchUpRate).to.be.greaterThan(1);
+      media.currentTime = 10;
+      expect(media.playbackRate).to.equal(1);
+      media.playbackRate = catchUpRate;
+      media.currentTime = 11;
+      expect(media.playbackRate).to.equal(catchUpRate);
+    });
+
+    it('takes over a playbackRate set by the user back at the live edge', function () {
+      levelDetails.edge = 60;
+      mockTimeRanges = [[0, 60]];
+      levelDetails.holdBack = 6;
+      media.currentTime = 10;
+      media.playbackRate = 2;
+      media.currentTime = 53;
+      expect(media.playbackRate).to.be.within(1.3, 1.4);
+      media.currentTime = 54;
+      expect(media.playbackRate).to.equal(1);
+    });
+
     it('resets latency estimates when a new manifest is loading', function () {
       expect(latencyController.latency).to.equal(0);
       levelDetails.edge = 25;

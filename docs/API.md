@@ -877,7 +877,7 @@ A value too close from `liveSyncDuration` is likely to cause playback stalls.
 
 When set to a value greater than `1`, the latency-controller will adjust `video.playbackRate` up to `maxLiveSyncPlaybackRate` to catch up to target latency in a live stream. `hls.targetLatency` is based on `liveSyncDuration|Count` or manifest PART-|HOLD-BACK.
 
-The default value is `1`, which disables playback rate adjustment. Set `maxLiveSyncPlaybackRate` to a value greater than `1` to enable playback rate adjustment at the live edge.
+The default value is `1`, which disables playback rate adjustment. Set `maxLiveSyncPlaybackRate` to a value greater than `1` to enable playback rate adjustment at the live edge. Further back in the stream, a `video.playbackRate` set by the application or the user is left unchanged.
 
 ### `liveMaxUnchangedPlaylistRefresh`
 

@@ -16,6 +16,7 @@ export default class LatencyController implements ComponentAPI {
   private media: HTMLMediaElement | null = null;
   private currentTime: number = 0;
   private stallCount: number = 0;
+  private syncPlaybackRate: number = 1;
   private _latency: number | null = null;
   private _targetLatencyUpdated = false;
 
@@ -293,7 +294,14 @@ export default class LatencyController implements ComponentAPI {
         ) / 20;
       const playbackRate = Math.min(max, Math.max(1, rate));
       this.changeMediaPlaybackRate(media, playbackRate);
-    } else if (media.playbackRate !== 1 && media.playbackRate !== 0) {
+    } else if (
+      media.playbackRate !== 1 &&
+      media.playbackRate !== 0 &&
+      // In DVR playback, only reset a rate that was set by this controller
+      (inLiveRange ||
+        playingInterstitial ||
+        media.playbackRate === this.syncPlaybackRate)
+    ) {
       this.changeMediaPlaybackRate(media, 1);
     }
   };
@@ -302,6 +310,7 @@ export default class LatencyController implements ComponentAPI {
     media: HTMLMediaElement,
     playbackRate: number,
   ) {
+    this.syncPlaybackRate = playbackRate;
     if (media.playbackRate === playbackRate) {
       return;
     }
