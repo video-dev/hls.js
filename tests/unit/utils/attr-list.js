@@ -14,6 +14,13 @@ describe('AttrList', function () {
     expect(Object.keys(list).length).to.equal(1);
   });
 
+  it('parses attribute strings without "=" in linear time', function () {
+    expect(Object.keys(new AttrList('A'.repeat(200000)))).to.deep.equal([]);
+    const list = new AttrList(`ENUM=OK,${'A'.repeat(200000)}`);
+    expect(list.ENUM).to.equal('OK');
+    expect(Object.keys(list)).to.deep.equal(['ENUM']);
+  });
+
   it('parses valid decimalInteger attribute', function () {
     expect(new AttrList('INT=42').decimalInteger('INT')).to.equal(42);
     expect(new AttrList('INT=0').decimalInteger('INT')).to.equal(0);
