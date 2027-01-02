@@ -2,7 +2,10 @@ import BasePlaylistController from './base-playlist-controller';
 import { Events } from '../events';
 import { LoaderContextType } from '../types/loader';
 import { IMSC1_CODEC } from '../utils/imsc1-ttml-parser';
-import { mediaAttributesIdentical } from '../utils/media-option-attributes';
+import {
+  mediaAttributesIdentical,
+  subtitleOptionsIdentical,
+} from '../utils/media-option-attributes';
 import {
   findMatchingOption,
   inGroupOrNone,
@@ -272,9 +275,6 @@ class SubtitleTrackController extends BasePlaylistController {
             // track.id should match hls.subtitleTracks index
             track.id = subtitleTracks.length;
             subtitleTracks.push(track);
-          } else if (track.trackNode) {
-            track.trackNode.remove();
-            track.trackNode = undefined;
           }
         }
       });
@@ -300,6 +300,7 @@ class SubtitleTrackController extends BasePlaylistController {
           this.selectDefaultTrack = false;
         }
       }
+      this.updateTrackNodes(subtitleTracks);
       this.tracksInGroup = subtitleTracks;
       this.trackId = -1;
       this.currentTrack = null;
@@ -339,6 +340,24 @@ class SubtitleTrackController extends BasePlaylistController {
       this.setSubtitleTrack(trackId);
       this.createTracksInGroup();
     }
+  }
+
+  // Remove the text tracks of a group that is no longer active. When the next group has the same options, pass them on
+  // with their cues instead: subtitle-stream-controller keeps what it has buffered and will not load those cues again.
+  private updateTrackNodes(nextTracks: MediaPlaylist[]) {
+    const identical = subtitleOptionsIdentical(this.tracksInGroup, nextTracks);
+    this.tracksInGroup.forEach((track, i) => {
+      const trackNode = track.trackNode;
+      if (!trackNode || nextTracks.indexOf(track) > -1) {
+        return;
+      }
+      if (identical && !nextTracks[i].trackNode) {
+        nextTracks[i].trackNode = trackNode;
+      } else {
+        trackNode.remove();
+      }
+      track.trackNode = undefined;
+    });
   }
 
   private findTrackId(currentTrack: MediaPlaylist | null): number {

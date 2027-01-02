@@ -205,6 +205,49 @@ describe('SubtitleTrackController', function () {
       });
       expect(videoElement.textTracks.length).to.equal(3);
     });
+
+    it('should keep TextTracks and their cues when switching to a group with the same options', function () {
+      subtitleTracks.forEach((track) => {
+        track.attrs = new AttrList({
+          NAME: track.name,
+          LANGUAGE: track.lang,
+        }) as MediaAttributes;
+      });
+      subtitleTracks.push(
+        ...subtitleTracks.slice(0, 3).map((track) => ({
+          ...track,
+          groupId: 'backup-text-group',
+        })),
+      );
+      switchLevel();
+      subtitleTrackController.subtitleTrack = 1;
+      const textTracks: TextTrack[] = Array.from(videoElement.textTracks);
+      textTracks[1].addCue(new VTTCue(0, 1, 'cue'));
+
+      hls.levelController.levels = [{ subtitleGroups: ['backup-text-group'] }];
+      switchLevel();
+
+      expect(subtitleTrackController.subtitleTrack).to.equal(1);
+      expect(subtitleTrackController.subtitleTracks[1].groupId).to.equal(
+        'backup-text-group',
+      );
+      expect(Array.from(videoElement.textTracks)).to.have.ordered.members(
+        textTracks,
+      );
+      expect(textTracks[1].mode).to.equal('showing');
+      expect(textTracks[1].cues).to.have.lengthOf(1);
+    });
+
+    it('should replace TextTracks when switching to a group with other options', function () {
+      switchLevel();
+      const textTracks: TextTrack[] = Array.from(videoElement.textTracks);
+
+      hls.levelController.levels = [{ subtitleGroups: ['other-text-group'] }];
+      switchLevel();
+
+      expect(videoElement.textTracks.length).to.equal(1);
+      expect(textTracks).to.not.include(videoElement.textTracks[0]);
+    });
   });
 
   describe('onTextTracksChanged', function () {
