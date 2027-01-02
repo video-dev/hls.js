@@ -343,6 +343,9 @@ export class SubtitleStreamController
         alignStream(mainDetails, newDetails, this);
         sliding = newDetails.fragmentStart;
       }
+    } else if (trackId === currentTrackId) {
+      // A newer ended playlist supersedes a deferred live playlist.
+      this.cachedTrackLoadedData = null;
     }
 
     track.details = newDetails;

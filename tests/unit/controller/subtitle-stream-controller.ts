@@ -279,6 +279,75 @@ describe('SubtitleStreamController', function () {
       expect(updatedSpy).to.have.been.calledOnce;
     });
 
+    it('does not replay a cached live playlist after the current subtitle track ends', function () {
+      const endedDetails = M3U8Parser.parseLevelPlaylist(
+        '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.0,\nsub0.vtt\n#EXTINF:4.0,\nsub1.vtt\n#EXT-X-ENDLIST\n',
+        'https://example.test/playlist.m3u8',
+        0,
+        PlaylistLevelType.SUBTITLE,
+        0,
+        null,
+      );
+      expect(endedDetails.live).to.be.false;
+      expect(updatedSpy).to.not.have.been.called;
+
+      hls.trigger(Events.SUBTITLE_TRACK_LOADED, {
+        id: 0,
+        groupId: 'subs',
+        details: endedDetails,
+        stats: { loading: { start: 0, first: 0, end: 0 } } as any,
+        networkDetails: null,
+        deliveryDirectives: null,
+        track: { id: 0, attrs: new AttrList({ 'GROUP-ID': 'subs' }) } as any,
+      });
+      expect(updatedSpy).to.have.been.calledOnce;
+      expect(subtitleStreamController.levels[0].details).to.equal(endedDetails);
+
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: mainDetails,
+      } as any);
+      expect(updatedSpy).to.have.been.calledOnce;
+      expect(updatedSpy.firstCall.args[1].details).to.equal(endedDetails);
+      expect(subtitleStreamController.levels[0].details).to.equal(endedDetails);
+      expect(subtitleStreamController.levels[0].details.live).to.be.false;
+      expect(tickImmediateSpy).to.have.been.calledOnce;
+    });
+
+    it('keeps the current cached live playlist when another subtitle track ends', function () {
+      const endedDetails = M3U8Parser.parseLevelPlaylist(
+        '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.0,\nother0.vtt\n#EXT-X-ENDLIST\n',
+        'https://example.test/other.m3u8',
+        1,
+        PlaylistLevelType.SUBTITLE,
+        0,
+        null,
+      );
+      expect(endedDetails.live).to.be.false;
+      subtitleStreamController.levels.push({
+        id: 1,
+        attrs: new AttrList({ 'GROUP-ID': 'subs' }),
+      });
+      hls.trigger(Events.SUBTITLE_TRACK_LOADED, {
+        id: 1,
+        groupId: 'subs',
+        details: endedDetails,
+        stats: { loading: { start: 0, first: 0, end: 0 } } as any,
+        networkDetails: null,
+        deliveryDirectives: null,
+        track: { id: 1, attrs: new AttrList({ 'GROUP-ID': 'subs' }) } as any,
+      });
+      expect(updatedSpy).to.not.have.been.called;
+
+      subtitleStreamController.onLevelLoaded(Events.LEVEL_LOADED, {
+        details: mainDetails,
+      } as any);
+      expect(updatedSpy).to.have.been.calledOnce;
+      expect(subtitleStreamController.levels[0].details).to.equal(
+        subtitleDetails,
+      );
+      expect(subtitleStreamController.levels[1].details).to.equal(endedDetails);
+    });
+
     it('waits until main details are no longer expired', function () {
       const expiredMain = parseLivePlaylist(PlaylistLevelType.MAIN, 'video');
       expiredMain.advancedDateTime = Date.now() - 60000;
